@@ -13,7 +13,7 @@
 <header class="top">
   <div class="shell top-inner">
     <a class="brand" href="#overview" aria-label="返回涨停复盘概览"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>收盘研究台</a>
-    <nav aria-label="页面导航"><a class="current" href="#overview">概览</a><a href="#sectors">板块</a><a href="#ladder">天梯</a><a href="#stocks">明细</a></nav>
+    <nav aria-label="页面导航"><a class="current" href="#overview">概览</a><a href="#sectors">板块</a><a href="#ladder">天梯</a><a href="#watch">观察池</a><a href="#stocks">明细</a></nav>
   </div>
 </header>
 <main class="shell" id="overview">
@@ -49,6 +49,20 @@
       <div id="ladder-list" class="ladder-body"></div>
     </section>
   </div>
+  <section id="watch" class="panel watch-panel" aria-labelledby="watch-title">
+    <div class="panel-head">
+      <div><h2 id="watch-title">次日观察池</h2><p class="panel-note" id="watch-date"></p></div>
+      <button class="reset" id="watch-export" hidden>导出 JSON</button>
+    </div>
+    <div id="watch-empty" class="empty" hidden>该日尚无已归档观察池。</div>
+    <div id="watch-content" hidden>
+      <div id="watch-sectors" class="watch-sectors" role="group" aria-label="观察池板块"></div>
+      <details id="watch-issues" class="watch-issues" hidden><summary>数据覆盖提示</summary><ul></ul></details>
+      <div class="overflow">
+        <table aria-label="观察池个股"><thead><tr><th scope="col">股票</th><th scope="col">入池角色</th><th scope="col">收盘价</th><th scope="col">涨幅</th><th scope="col">当日成交额</th><th scope="col">20 日成交额中位数</th><th scope="col">首封 / 炸板</th></tr></thead><tbody id="watch-rows"></tbody></table>
+      </div>
+    </div>
+  </section>
   <section id="stocks" class="panel stocks-panel">
     <div class="panel-head"><div><h2>全部涨停股</h2><p class="panel-note">默认按板位、首封时间和成交额排列</p></div><button class="reset" id="clear">重置筛选</button></div>
     <div class="filters">
@@ -250,10 +264,12 @@ function detail(symbol) {
 
 <!--CLOUD_SCRIPT-->
 <!--CHART_SCRIPT-->
+<!--WATCH_SCRIPT-->
 
 document.querySelector('main').addEventListener('click', (event) => {
   const button = event.target.closest('button');
   if (!button) return;
+  if (button.closest('#watch') && !button.dataset.stock) return;
   const {kind, group, level, reveal, stock} = button.dataset;
   if (stock) return detail(stock);
   if (kind && kind !== state.kind) { state.kind = kind; state.group = ''; state.level = 0; }
@@ -274,8 +290,10 @@ $('trade-day').addEventListener('change', (event) => {
   state.group = '';
   state.level = 0;
   expanded.clear();
+  watchSector = '';
   overview(selected());
   renderFilters();
+  renderWatch(selected());
 });
 market.addEventListener('change', () => renderStocks(selected()));
 sort.addEventListener('change', () => renderStocks(selected()));
@@ -292,6 +310,7 @@ window.addEventListener('hashchange', syncNav);
 syncNav();
 overview(selected());
 renderFilters();
+renderWatch(selected());
 </script>
 </body>
 </html>

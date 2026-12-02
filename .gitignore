@@ -1,0 +1,6 @@
+/data/
+/index.html
+/.venv/
+/.refresh-lock/
+__pycache__/
+.DS_Store

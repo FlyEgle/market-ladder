@@ -29,7 +29,7 @@ h1,h2,h3,p {margin:0}
 .top nav a:hover,.top nav a.current {color:var(--red)}
 .top nav a.current:after {position:absolute;bottom:0;content:"";width:100%;height:2px;background:var(--red)}
 main.shell {padding-top:18px;padding-bottom:32px}
-#overview,#sectors,#ladder,#stocks {scroll-margin-top:72px}
+#overview,#sectors,#ladder,#watch,#stocks {scroll-margin-top:72px}
 .hero {
   display:flex;justify-content:space-between;align-items:center;gap:16px;padding:1px 0 13px
 }
@@ -115,7 +115,20 @@ select {appearance:none;border:1px solid #d9e2ee;border-radius:7px;background-co
 .board-bar i {display:block;background:linear-gradient(90deg,#f2a49f,#d45a63);height:100%;border-radius:5px}
 .board-count {text-align:right;font-weight:680;color:var(--red);font-size:13px;white-space:nowrap}
 .empty {padding:22px 14px;color:var(--quiet);font-size:14px;border-top:1px solid var(--line)}
-.stocks-panel {margin-top:12px}
+.stocks-panel,.watch-panel {margin-top:12px}
+.watch-sectors {display:flex;gap:6px;overflow:auto;padding:0 13px 10px}
+.watch-sectors button {flex:1 0 auto;min-width:90px;max-width:188px;text-align:left;padding:6px 9px;border:1px solid var(--line);border-radius:6px;background:#f7f9fc}
+.watch-sectors button:hover,.watch-sectors button[aria-pressed="true"] {border-color:#db929b;background:var(--red-soft)}
+.watch-sectors strong {display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:13px}
+.watch-sectors small {display:block;font-size:11px;color:var(--quiet)}
+.watch-tags {display:flex;flex-wrap:wrap;gap:4px;min-width:76px;max-width:380px}
+.watch-tag {white-space:nowrap;background:#ebf2fa;color:#2a547e;font-size:11px;padding:2px 5px;border-radius:4px}
+.watch-tag[data-role-label="前排龙头"] {background:var(--red-soft);color:#a33442}
+.watch-tag[data-role-label="容量核心"] {background:#fbf2df;color:#7c5417}
+.watch-name:hover {color:var(--ink);text-decoration:none}
+.watch-issues {margin:0 13px 8px;color:#775017;font-size:13px}
+.watch-issues summary {cursor:pointer}
+.watch-issues ul {margin:4px 0}
 .filters {display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:0 14px 11px}
 .search {display:flex;align-items:center;gap:6px;padding:6px 9px;background:#f7f9fc;border:1px solid #dce6f1;border-radius:7px}
 .search span {font-size:15px;color:#536980}
@@ -204,6 +217,7 @@ dialog::backdrop {background:#13213baa;backdrop-filter:blur(2px)}
 }
 @media(max-width:500px) {
   .top nav a {font-size:12px}.brand {font-size:13px;gap:6px}.logo {width:26px;height:26px;padding:5px}
+  .top-inner,.top nav {gap:8px}
   .hero {align-items:flex-start}.datebox {flex-direction:column;align-items:flex-end;gap:2px}.datebox select {max-width:117px;font-size:12px;min-height:32px}
   .scope span {font-size:11px}
   .kpis {grid-template-columns:repeat(2,minmax(0,1fr))}

@@ -18,6 +18,7 @@ from market_data import (
     SHANGHAI, api_rows, bao_connection, connect_tdx, day_history, decimal, fetch_quotes,
     get_profit, limit_price, local_tdx, market_board, parse_concepts, price_tick, quote_records, risky_name, source_code,
 )
+from observation import archive_quotes, generate_pool, read_pool
 
 HERE = Path(__file__).resolve().parent
 EXCLUDED_STOCKS = HERE / "excluded_stocks.txt"
@@ -83,6 +84,8 @@ def archive(db_path):
             (day TEXT NOT NULL, symbol TEXT NOT NULL, payload TEXT, PRIMARY KEY(day, symbol));
         CREATE TABLE IF NOT EXISTS detail
             (day TEXT NOT NULL, symbol TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(day, symbol));
+        CREATE TABLE IF NOT EXISTS observation_pool
+            (source_day TEXT PRIMARY KEY, target_day TEXT NOT NULL UNIQUE, payload TEXT NOT NULL);
     """)
     return db
 
@@ -110,12 +113,21 @@ def load_quote_folder(path):
     records = {}
     files = [*sorted(path.glob("tencent_all_*.raw")), *sorted(path.glob("qq_pool_current_*.raw"))]
     for file in files:
-        records.update(quote_records(file.read_bytes()))
+        for symbol, quote in quote_records(file.read_bytes()):
+            if symbol not in records or quote["stamp"] >= records[symbol]["stamp"]:
+                records[symbol] = quote
     return records
 
 
 def valid_close_quote(row, date):
     return row is not None and row["stamp"].startswith(date) and row["stamp"][8:] >= "150000"
+
+
+def preferred_tdx(value):
+    if value is None:
+        return None
+    host, port = value.rsplit(":", 1)
+    return host, int(port)
 
 
 def historical_streak(history, days, day, symbol, ipo):
@@ -227,9 +239,7 @@ def collect(args, db, excluded_codes):
     flags = Counter()
     states = []
     stats = []
-    preferred = tuple(args.tdx.split(":")) if args.tdx else None
-    if preferred:
-        preferred = preferred[0], int(preferred[1])
+    preferred = preferred_tdx(args.tdx)
     td_executor = concurrent.futures.ThreadPoolExecutor(max_workers=1)
     # Keep market data independent from the availability of the optional concept panel.
     td_future = td_executor.submit(read_concepts, args.block_file, args.db.parent / "provider", preferred, day)
@@ -399,6 +409,7 @@ def collect(args, db, excluded_codes):
             states.append({"label": "已确认涨停股缺少行业分类", "count": missing_industry})
         return {"date": day.isoformat(), "captured": dt.datetime.now(SHANGHAI).isoformat(timespec="seconds"),
                 "stocks": stats, "groups": group_rows, "membership": membership, "issues": states,
+                "observationQuotes": archive_quotes(regular),
                 "coverage": {"expected": expected, "quotes": dated, "candidates": len(candidates),
                              "loss": flags["loss"], "risky": flags["risky"], "ipo": flags["ipo"],
                              "universeExcluded": flags["user_excluded"]},
@@ -416,7 +427,7 @@ def public_session(session, excluded_codes):
     stocks = [dict(row, groups=[]) for row in session["stocks"] if row["code"] not in excluded_codes]
     membership = [dict(group, symbols=[symbol for symbol in group["symbols"] if symbol[2:] not in excluded_codes])
                   for group in session["membership"]]
-    public = {key: item for key, item in session.items() if key != "membership"}
+    public = {key: item for key, item in session.items() if key not in ("membership", "observationQuotes")}
     public["stocks"] = stocks
     public["groups"] = rank_groups(membership, stocks)
     public["coverage"] = dict(session["coverage"], exclusionListSize=len(excluded_codes),
@@ -428,6 +439,7 @@ def render(db, output, excluded_codes):
     sessions = [json.loads(payload) for (payload,) in db.execute("SELECT payload FROM session ORDER BY day DESC")]
     public = [public_session(session, excluded_codes) for session in sessions]
     for session in public:
+        session["observation"] = read_pool(db, excluded_codes, source=session["date"])
         symbols = {row["symbol"] for row in session["stocks"]}
         session["details"] = {symbol: json.loads(payload) for symbol, payload in db.execute(
             "SELECT symbol,payload FROM detail WHERE day=?", (session["date"],)
@@ -437,17 +449,36 @@ def render(db, output, excluded_codes):
     template = template.replace("<!--STYLE-->", (HERE / "dashboard.css").read_text(encoding="utf-8"))
     template = template.replace("<!--CLOUD_SCRIPT-->", (HERE / "industry-cloud.js").read_text(encoding="utf-8"))
     template = template.replace("<!--CHART_SCRIPT-->", (HERE / "stock-chart.js").read_text(encoding="utf-8"))
+    template = template.replace("<!--WATCH_SCRIPT-->", (HERE / "watch.js").read_text(encoding="utf-8"))
     temporary = output.with_suffix(".html.tmp")
     temporary.write_text(template.replace("<!--DATA-->", payload), encoding="utf-8")
     temporary.replace(output)
 
 
+def pool_quotes(session, quote_folder, provider):
+    if quote_folder is None:
+        return session.get("observationQuotes", {})
+    date = session["date"]
+    stamp = date.replace("-", "")
+    path = provider / f"bao-master-{date}.json"
+    if not path.exists():
+        raise RuntimeError("还原历史观察池需要同日 BaoStock 股票主档")
+    records = json.loads(path.read_text(encoding="utf-8"))
+    listed = {row["code"].replace(".", "") for row in records if row["type"] == "1" and row["status"] == "1"
+              and row["ipoDate"] and row["ipoDate"] <= date and not row["outDate"]}
+    quotes = load_quote_folder(quote_folder)
+    return archive_quotes({symbol: row for symbol, row in quotes.items() if symbol in listed and market_board(symbol)
+                           and valid_close_quote(row, stamp) and row["lots"] and row["lots"] > 0 and not risky_name(row["name"])})
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("command", choices=("refresh", "render", "details", "push"))
+    parser.add_argument("command", choices=("refresh", "render", "details", "push", "watch", "watch-export"))
     parser.add_argument("--db", type=Path, default=HERE / "data" / "market.sqlite3")
     parser.add_argument("--output", type=Path, default=HERE / "index.html")
-    parser.add_argument("--day", type=dt.date.fromisoformat)
+    date_options = parser.add_mutually_exclusive_group()
+    date_options.add_argument("--day", type=dt.date.fromisoformat)
+    date_options.add_argument("--target-day", type=dt.date.fromisoformat, help="按盯盘交易日导出观察池")
     parser.add_argument("--block-file", type=Path)
     parser.add_argument("--tdx", help="指定已验证的通达信地址，例如 IP:7709")
     parser.add_argument("--reference-pool", type=Path, help="同日涨停池已归档的 JSON")
@@ -460,6 +491,13 @@ def main():
     excluded_codes = read_excluded_codes(EXCLUDED_STOCKS)
     db = archive(args.db)
     try:
+        if args.command == "watch-export":
+            pool = read_pool(db, excluded_codes, source=args.day.isoformat() if args.day else None,
+                             target=args.target_day.isoformat() if args.target_day else None)
+            if pool is None:
+                raise RuntimeError("没有该交易日已归档的观察池")
+            print(json.dumps(pool, ensure_ascii=False, indent=2))
+            return
         if args.command == "refresh":
             session = collect(args, db, excluded_codes)
             db.execute("INSERT OR REPLACE INTO session VALUES(?,?)",
@@ -467,7 +505,7 @@ def main():
             db.commit()
             LOG.info("归档 %s：核验涨停 %s 只、行业及概念 %s 个，%s 项覆盖提示",
                      session["date"], len(session["stocks"]), len(session["groups"]), len(session["issues"]))
-        elif args.command in ("details", "push"):
+        elif args.command in ("details", "push", "watch"):
             if args.day is None:
                 record = db.execute("SELECT payload FROM session ORDER BY day DESC LIMIT 1").fetchone()
             else:
@@ -479,6 +517,19 @@ def main():
             from stock_details import extend_details
 
             extend_details(db, public_session(session, excluded_codes), refresh_feeds=args.refresh_feeds)
+        if args.command in ("refresh", "watch"):
+            provider = args.db.parent / "provider"
+            quotes = pool_quotes(session, args.quote_folder if args.command == "watch" else None, provider)
+            if args.command == "watch" and not quotes:
+                raise RuntimeError("缺少同日收盘快照。历史归档可通过 --quote-folder 导入")
+            try:
+                generate_pool(db, session, quotes, provider, excluded_codes,
+                              imported=args.command == "watch" and args.quote_folder is not None,
+                              preferred=preferred_tdx(args.tdx))
+            except (RuntimeError, OSError) as error:
+                if args.command == "watch":
+                    raise
+                LOG.warning("涨停榜已归档，观察池暂未生成：%s", error)
         if (HERE / "view.html").exists():
             render(db, args.output, excluded_codes)
         if args.command in ("refresh", "push"):

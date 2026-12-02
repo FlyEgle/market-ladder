@@ -223,7 +223,7 @@ def download_concepts(client):
     return parse_concepts(content)
 
 
-def connect_tdx(config_dir, preferred=None):
+def connect_tdx(config_dir, preferred=None, *, quotes_only=False):
     Quotes, hosts = local_tdx(config_dir)
     addresses = [(host, port) for _, host, port in hosts if port == 7709]
     if preferred is not None:
@@ -234,10 +234,15 @@ def connect_tdx(config_dir, preferred=None):
             started = time.monotonic()
             client = Quotes.factory(market="std", server=address, heartbeat=True, timeout=3,
                                     auto_retry=False, raise_exception=True)
-            block = download_concepts(client)
-            if not block.empty:
-                LOG.info("通达信板块节点 %s，耗时 %.2fs", address[0], time.monotonic() - started)
-                return client, block
+            if quotes_only:
+                probe = client.bars('600000', frequency='1m', offset=1)
+                if probe is not None and not probe.empty and {"datetime", "close", "low"} <= set(probe.columns):
+                    return client, None
+            else:
+                block = download_concepts(client)
+                if not block.empty:
+                    LOG.info("通达信板块节点 %s，耗时 %.2fs", address[0], time.monotonic() - started)
+                    return client, block
         except Exception as error:
             LOG.debug("通达信节点 %s: %s", address[0], error)
         if client is not None:
