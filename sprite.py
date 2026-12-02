@@ -101,17 +101,22 @@ def archive_bao(db, args, symbols, start, last):
         archive_calendar(db, bs, start, args.day.isoformat())
         if not args.five:
             return
-        trade_days = dates_before(db, args.day.isoformat())
+        trade_days = dates_before(db, args.day.isoformat())[-80:]
         pending = []
         for symbol in symbols:
-            count, latest = db.execute("""SELECT COUNT(DISTINCT day),MAX(day) FROM sprite_bars
-                       WHERE symbol=? AND width=5 AND day BETWEEN ? AND ?""", (symbol, start, last)).fetchone()
-            if count < 80 or not trade_days or latest != trade_days[-1]:
-                pending.append((symbol, latest if count >= 80 and latest else start))
-        for i, (symbol, query_start) in enumerate(pending, 1):
+            complete = {day for (day,) in db.execute("""SELECT day FROM sprite_bars
+                WHERE symbol=? AND width=5 AND day BETWEEN ? AND ?
+                AND slot % 5 = 0 AND (slot BETWEEN 575 AND 690 OR slot BETWEEN 785 AND 895)
+                GROUP BY day HAVING COUNT(*) = 47""",
+                (symbol, start, last))}
+            for offset in range(0, len(trade_days), 20):
+                missing = [day for day in trade_days[offset:offset + 20] if day not in complete]
+                if missing:
+                    pending.append((symbol, missing[0], missing[-1]))
+        for i, (symbol, query_start, query_end) in enumerate(pending, 1):
             for attempt in range(2):
                 try:
-                    rows = list(bao_history(bs, symbol, query_start, last))
+                    rows = list(bao_history(bs, symbol, query_start, query_end))
                     with db:
                         write_bars(db, symbol, 5, rows)
                     break
@@ -122,7 +127,7 @@ def archive_bao(db, args, symbols, start, last):
                             bs.logout()
                         time.sleep(2)
                         bs = bao_connection()
-            LOG.info("已检查待补 5 分钟历史 %s/%s", i, len(pending))
+            LOG.info("%s 已检查待补 5 分钟区间 %s/%s", symbol, i, len(pending))
     finally:
         with suppress(Exception):
             bs.logout()
