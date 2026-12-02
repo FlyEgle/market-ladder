@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>涨停复盘 · A 股收盘看板</title>
+<style>
+<!--STYLE-->
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="shell top-inner">
+    <a class="brand" href="#overview" aria-label="返回涨停复盘概览"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>收盘研究台</a>
+    <nav aria-label="页面导航"><a class="current" href="#overview">概览</a><a href="#sectors">板块</a><a href="#ladder">天梯</a><a href="#stocks">明细</a></nav>
+  </div>
+</header>
+<main class="shell" id="overview">
+  <section class="hero" aria-labelledby="title">
+    <div>
+      <h1 id="title">涨停复盘</h1>
+      <div class="scope" aria-label="收录范围"><span>沪市主板</span><span>深市主板</span><span>创业板</span><span>已过滤 ST 与亏损股</span><span id="excluded-stocks" hidden></span></div>
+    </div>
+    <div class="datebox"><label for="trade-day">交易日</label><select id="trade-day"></select></div>
+  </section>
+
+  <section id="kpis" class="kpis" aria-label="收盘概览"></section>
+  <details id="quality" class="quality"></details>
+  <div class="layout">
+    <section class="panel" id="sectors">
+      <div class="panel-head">
+        <div><h2>板块涨停分布</h2><p class="panel-note" id="board-note"></p></div>
+        <div class="tabs" id="group-types" aria-label="板块类型">
+          <button class="tab" data-kind="industry" aria-pressed="true">行业云图</button>
+          <button class="tab" data-kind="concept" aria-pressed="false">概念排名</button>
+        </div>
+      </div>
+      <div id="industry-panel" class="industry-panel">
+        <div id="industry-cloud" class="industry-cloud" role="group" aria-label="行业涨停云图"></div>
+        <div id="industry-empty" hidden></div>
+        <div id="cloud-legend" class="cloud-legend"><span>有效涨停数</span><span>少</span><i aria-hidden="true"></i><span>多</span></div>
+      </div>
+      <div id="boards" class="board-list" hidden></div>
+      <div id="board-selection" class="board-selection" hidden><div id="board-selection-label" aria-live="polite"></div><a href="#stocks">查看个股</a><button class="reset" id="clear-group">清除</button></div>
+    </section>
+    <section class="panel" id="ladder">
+      <div class="panel-head"><div><h2>连板天梯</h2><p class="panel-note">按收盘连板高度分组</p></div><button class="reset" id="clear-ladder" hidden>取消板位筛选</button></div>
+      <div id="ladder-list" class="ladder-body"></div>
+    </section>
+  </div>
+  <section id="stocks" class="panel stocks-panel">
+    <div class="panel-head"><div><h2>全部涨停股</h2><p class="panel-note">默认按板位、首封时间和成交额排列</p></div><button class="reset" id="clear">重置筛选</button></div>
+    <div class="filters">
+      <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索股票或代码" aria-label="搜索股票或代码"></label>
+      <select id="markets" aria-label="筛选市场"><option value="">全部市场</option><option>沪市主板</option><option>深市主板</option><option>创业板</option></select>
+      <select id="sort" aria-label="排序"><option value="streak">按板位</option><option value="amount">按成交额</option><option value="time">按首封时间</option></select>
+      <div id="result-count" class="filter-label" aria-live="polite"></div>
+    </div>
+    <div class="active-filters" id="active-filters" hidden></div>
+    <div class="overflow">
+      <table><thead><tr><th scope="col">股票</th><th scope="col">板位</th><th scope="col">行业</th><th scope="col">收盘价</th><th scope="col">涨幅</th><th scope="col">成交额</th><th scope="col">首封</th><th scope="col">炸板</th></tr></thead><tbody id="stock-rows"></tbody></table>
+    </div>
+  </section>
+  <footer class="foot"><span>股票可归属多个概念，个股总数按证券代码去重。</span><span id="capture"></span></footer>
+</main>
+<dialog id="detail" aria-labelledby="detail-title">
+  <header class="detail-head">
+    <div><h2 id="detail-title"></h2><p id="detail-meta"></p></div>
+    <div id="detail-quote" class="detail-quote"></div>
+    <form method="dialog"><button class="reset">关闭</button></form>
+  </header>
+  <div class="detail-body">
+    <section id="detail-metrics" class="metric-strip" aria-label="估值与财务指标"></section>
+    <div class="detail-grid">
+      <section class="chart-panel" aria-label="股价图">
+        <header class="chart-nav"><span class="chart-title">股票走势</span><div class="tabs" id="detail-periods" aria-label="行情周期">
+          <button class="tab" data-chart="intraday">分时</button><button class="tab" data-chart="day">日 K</button>
+          <button class="tab" data-chart="week">周 K</button><button class="tab" data-chart="year">年 K</button>
+        </div></header>
+        <div id="chart-zoom" class="chart-zoom" hidden>
+          <span id="chart-range"></span>
+          <div class="chart-toolbar" role="group" aria-label="K 线缩放">
+            <button class="reset" data-zoom="out" aria-label="缩小 K 线" title="缩小 K 线">−</button>
+            <button class="reset" data-zoom="in" aria-label="放大 K 线" title="放大 K 线">+</button>
+            <button class="reset" data-zoom="all">全览</button>
+          </div>
+        </div>
+        <div id="chart-ma" class="chart-ma" role="group" aria-label="收盘价移动平均线" hidden></div>
+        <div id="chart-readout" class="chart-readout"></div>
+        <div class="chart-wrap"><canvas id="stock-chart" role="img" tabindex="0" aria-label="个股行情图，方向键可查看数值"></canvas>
+          <div id="chart-empty" class="empty" hidden></div></div>
+        <p id="chart-note" class="chart-note"></p>
+      </section>
+      <section class="feed-panel" aria-label="公告与新闻">
+        <header class="feed-heading"><span class="chart-title">公告与新闻</span><div class="tabs" id="feed-types" aria-label="资讯类型">
+          <button class="tab" data-feed="notices">公告</button><button class="tab" data-feed="news">新闻</button>
+        </div></header>
+        <div id="detail-feed" class="feed-list"></div>
+      </section>
+    </div>
+    <div id="detail-data" class="detail-facts"></div>
+    <p id="detail-groups" class="detail-groups"></p>
+  </div>
+</dialog>
+<script id="data" type="application/json"><!--DATA--></script>
+<script>
+const data = JSON.parse(document.getElementById('data').textContent);
+const $ = (id) => document.getElementById(id);
+const market = $('markets'), search = $('search'), sort = $('sort');
+let state = { day: data[0]?.date, kind:'industry', group:'', level:0 };
+const expanded = new Set();
+const esc = (value) => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+const value = (n) => typeof n === 'number' ? n.toLocaleString('zh-CN', {maximumFractionDigits:0}) : '—';
+const money = (n) => typeof n !== 'number' ? '—' : Math.abs(n) >= 1e8 ? (n / 1e8).toFixed(2) + ' 亿' : (n / 1e4).toFixed(2) + ' 万';
+const price = (n) => typeof n === 'number' ? n.toFixed(2) : '—';
+const pct = (n) => typeof n === 'number' ? (n >= 0 ? '+' : '') + n.toFixed(2) + '%' : '—';
+const cleanIndustry = (name) => (name || '').replace(/^[A-Z]\d{2}\s*/, '') || '—';
+const selected = () => data.find((item) => item.date === state.day);
+const levelName = (count) => count === 1 ? '首板' : count + '连板';
+const rowLevel = (row) => row.streakLowerBound ? row.streak + '+板' : levelName(row.streak);
+const pending = '<div class="empty">尚无当日归档。</div>';
+
+$('trade-day').innerHTML = data.length ? data.map(item => '<option value="' + esc(item.date) + '">' + esc(item.date) + '</option>').join('') : '<option>暂无交易日</option>';
+
+function kpi(label, metric, comment) {
+  return '<article class="kpi"><h2>' + esc(label) + '</h2><strong>' + esc(metric) + '</strong><small>' + esc(comment) + '</small></article>';
+}
+
+function overview(session) {
+  const stocks = session?.stocks || [], groups = session?.groups || [];
+  const height = Math.max(0, ...stocks.map(row => row.streak));
+  const top = stocks.filter(row => row.streak === height);
+  const byBoard = (kind) => groups.filter(row => row.kind === kind).length;
+  const conceptMissing = !session || session.issues.some(item => item.label.includes('通达信'));
+  const limit = stocks.length ? String(stocks.length) : session && !session.issues.length ? '0' : '—';
+  $('kpis').innerHTML =
+    kpi('确认涨停', limit, '只 · 个股去重') +
+    kpi('最高连板', height ? height + (top.some(row => row.streakLowerBound) ? '+ 板' : ' 板') : '—', top.map(row => row.name).join('、') || '暂无已核验个股') +
+    kpi('涨停行业', value(byBoard('industry')), '个 · 有涨停成分') +
+    kpi('涨停概念', conceptMissing ? '—' : value(byBoard('concept')), conceptMissing ? '等待通达信成分映射' : '个 · 有涨停成分');
+  const issues = session?.issues || [{ label:'等待首次收盘归档', count:null }];
+  const extra = session ? '报价 ' + value(session.coverage.quotes) + ' / ' + value(session.coverage.expected) + ' · ' + value(session.coverage.loss) + ' 只涨停候选因亏损剔除' : '';
+  const excluded = session?.coverage.exclusionListSize || 0;
+  $('excluded-stocks').hidden = !excluded;
+  $('excluded-stocks').textContent = '排除名单 ' + value(excluded) + ' 只';
+  const excludedDetails = excluded ? '<li>已对归档应用自定义排除名单，移除 ' + value(session.coverage.excludedArchivedHits) + ' 只归档涨停股。' +
+    (typeof session.coverage.universeExcluded === 'number' ? '本日采集前已排除 ' + value(session.coverage.universeExcluded) + ' 只范围内股票。' : '') + '</li>' : '';
+  const quality = $('quality');
+  quality.classList.toggle('partial', issues.length > 0);
+  quality.innerHTML = '<summary><i class="dot" aria-hidden="true"></i><strong>' +
+    (issues.length ? '覆盖待核验' : '收盘已核验') + '</strong><span>' + esc(extra) +
+    '</span><span class="expand">数据详情</span></summary><ul>' +
+    issues.map(item => '<li>' + esc(item.label) + (item.count === null ? '' : ' · ' + value(item.count) + ' 只') + '</li>').join('') + excludedDetails +
+    Object.values(session?.sources || {}).map(label => '<li>' + esc(label) + '</li>').join('') + '</ul>';
+  $('capture').textContent = session ? '归档时间 ' + session.captured.slice(0,19).replace('T',' ') + ' CST' : '';
+}
+
+function renderBoards(session) {
+  const rows = (session?.groups || []).filter(row => row.kind === state.kind);
+  const industry = state.kind === 'industry';
+  for (const btn of $('group-types').querySelectorAll('button')) btn.setAttribute('aria-pressed', btn.dataset.kind === state.kind);
+  $('board-note').textContent = industry ? '面积为涨停家数，色深为有效涨停数（一字板计半）' : '按有效涨停数排序，一字板计半';
+  $('industry-panel').hidden = !industry;
+  $('boards').hidden = industry;
+  const focusGroup = document.activeElement?.dataset.group;
+  const current = rows.find(row => row.key === state.group);
+  $('board-selection').hidden = !current;
+  if (current) {
+    $('board-selection-label').textContent = (industry ? cleanIndustry(current.name) : current.name) +
+      ' · 涨停 ' + current.count + ' 只 · 有效 ' + current.effective;
+  }
+  if (industry) {
+    renderIndustryCloud(rows, session);
+    return;
+  }
+  const max = Math.max(1, ...rows.map(row => row.effective));
+  $('boards').innerHTML = rows.length ? rows.map((row, i) =>
+    '<button class="board-item" data-group="' + esc(row.key) + '" aria-pressed="' + (state.group === row.key) + '">' +
+    '<span class="rank">' + (i + 1) + '</span><span class="board-name" title="' + esc(row.name) + '">' +
+    esc(row.name) + '</span>' +
+    '<span class="board-bar" aria-hidden="true"><i style="width:' + (row.effective / max * 100) + '%"></i></span>' +
+    '<span class="board-count">' + row.count + ' 只</span></button>'
+  ).join('') : session ? '<div class="empty">' +
+    (session.issues.some(item => item.label.includes('通达信')) ? '通达信概念成分待核验。' : '本日未匹配到有确认涨停的概念。') + '</div>' : pending;
+  if (focusGroup) [...$('boards').children].find(button => button.dataset.group === focusGroup)?.focus({preventScroll:true});
+}
+
+function ladderRows(session) {
+  const level = new Map();
+  for (const row of session?.stocks || []) {
+    if (state.group && !row.groups.includes(state.group)) continue;
+    if (!level.has(row.streak)) level.set(row.streak, []);
+    level.get(row.streak).push(row);
+  }
+  return [...level.entries()].sort((a,b) => b[0] - a[0]);
+}
+
+function renderLadder(session) {
+  const levels = ladderRows(session);
+  $('clear-ladder').hidden = !state.level;
+  $('ladder-list').innerHTML = levels.length ? levels.map(([count, rows]) => {
+    const isOpen = expanded.has(count);
+    const visible = isOpen ? rows : rows.slice(0,9);
+    return '<div class="level"><button class="level-title" data-level="' + count + '" aria-pressed="' + (state.level === count) +
+      '" title="点击筛选这个板位"><strong>' + esc(levelName(count)) + '</strong><span>' + rows.length + ' 只</span></button><div class="cards">' +
+      visible.map(row => '<button class="stock-card" data-stock="' + esc(row.symbol) + '"><b>' + esc(row.name) +
+        '</b><small>' + esc(row.code) + '</small><em>' + esc(pct(row.change)) + '</em></button>').join('') +
+      (rows.length > 9 ? '<button class="reveal" data-reveal="' + count + '">' + (isOpen ? '收起' : '查看全部 ' + rows.length + ' 只') + '</button>' : '') +
+      '</div></div>';
+  }).join('') : session ? '<div class="empty">当前筛选下没有已确认的涨停股。</div>' : pending;
+}
+
+function renderStocks(session) {
+  const term = search.value.trim().toLowerCase();
+  const rows = (session?.stocks || []).filter(row =>
+    (!state.group || row.groups.includes(state.group)) && (!state.level || row.streak === state.level) &&
+    (!market.value || row.market === market.value) && (!term || (row.name + row.code + row.industry).toLowerCase().includes(term))
+  );
+  if (sort.value === 'amount') rows.sort((a,b) => b.amount - a.amount);
+  if (sort.value === 'time') rows.sort((a,b) => (a.firstSeal || '99').localeCompare(b.firstSeal || '99'));
+  $('result-count').innerHTML = '显示 <b>' + rows.length + '</b> / ' + (session?.stocks.length || 0) + ' 只';
+  const filterText = [];
+  const group = session?.groups.find(row => row.key === state.group);
+  if (group) filterText.push(group.kind === 'industry' ? cleanIndustry(group.name) : group.name);
+  if (state.level) filterText.push(levelName(state.level));
+  $('active-filters').hidden = !filterText.length;
+  $('active-filters').innerHTML = '当前筛选 <b>' + esc(filterText.join(' · ')) + '</b>';
+  $('stock-rows').innerHTML = rows.length ? rows.map(row =>
+    '<tr><td><button class="tname" data-stock="' + esc(row.symbol) + '">' + esc(row.name) + ' <span>' + esc(row.code) +
+    '</span></button></td><td><span class="badge">' + esc(rowLevel(row)) + '</span></td><td>' + esc(cleanIndustry(row.industry)) +
+    '</td><td class="num">' + esc(price(row.close)) + '</td><td class="up">' + esc(pct(row.change)) +
+    '</td><td class="num">' + esc(money(row.amount)) + '</td><td class="num">' + esc(row.firstSeal || '—') +
+    '</td><td class="num">' + esc(row.openTimes ?? '—') + '</td></tr>'
+  ).join('') : '<tr><td colspan="8" class="empty">' + (session ? '当前筛选下没有符合的涨停股。' : '尚无当日归档。') + '</td></tr>';
+}
+
+function renderFilters() {
+  const session = selected();
+  renderBoards(session);
+  renderLadder(session);
+  renderStocks(session);
+}
+
+function detail(symbol) {
+  const session = selected();
+  const stock = session?.stocks.find(item => item.symbol === symbol);
+  if (stock) openStockDetail(stock, session.details?.[symbol] || {});
+}
+
+<!--CLOUD_SCRIPT-->
+<!--CHART_SCRIPT-->
+
+document.querySelector('main').addEventListener('click', (event) => {
+  const button = event.target.closest('button');
+  if (!button) return;
+  const {kind, group, level, reveal, stock} = button.dataset;
+  if (stock) return detail(stock);
+  if (kind && kind !== state.kind) { state.kind = kind; state.group = ''; state.level = 0; }
+  if (group) { state.group = state.group === group ? '' : group; state.level = 0; }
+  if (level) state.level = state.level === Number(level) ? 0 : Number(level);
+  if (reveal) {
+    const item = Number(reveal);
+    if (expanded.has(item)) expanded.delete(item); else expanded.add(item);
+  }
+  if (button.id === 'clear-ladder') state.level = 0;
+  if (button.id === 'clear-group') { state.group = ''; state.level = 0; }
+  if (button.id === 'clear') { state.group = ''; state.level = 0; market.value = ''; search.value = ''; sort.value = 'streak'; }
+  renderFilters();
+  if (button.id === 'clear-group') $('group-types').querySelector('[aria-pressed="true"]').focus();
+});
+$('trade-day').addEventListener('change', (event) => {
+  state.day = event.target.value;
+  state.group = '';
+  state.level = 0;
+  expanded.clear();
+  overview(selected());
+  renderFilters();
+});
+market.addEventListener('change', () => renderStocks(selected()));
+sort.addEventListener('change', () => renderStocks(selected()));
+search.addEventListener('input', () => renderStocks(selected()));
+function syncNav() {
+  const target = location.hash || '#overview';
+  document.querySelectorAll('.top nav a').forEach(item => {
+    const active = item.hash === target;
+    item.classList.toggle('current', active);
+    if (active) item.setAttribute('aria-current', 'location'); else item.removeAttribute('aria-current');
+  });
+}
+window.addEventListener('hashchange', syncNav);
+syncNav();
+overview(selected());
+renderFilters();
+</script>
+</body>
+</html>
