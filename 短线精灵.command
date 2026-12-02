@@ -20,7 +20,13 @@ if [[ ! -e .venv/.market-ladder-ready || requirements.txt -nt .venv/.market-ladd
   .venv/bin/python -m pip install -r requirements.txt
   touch .venv/.market-ladder-ready
 fi
-if [[ ${1:-} == (prepare|replay|cards|run) ]]; then
+if [[ ${1:-} == (prepare|replay|cards) ]]; then
   exec caffeinate -i .venv/bin/python sprite.py "$@"
 fi
-exec caffeinate -i .venv/bin/python sprite.py run "$@"
+if [[ ${1:-} == (run|serve) ]]; then
+  exec .venv/bin/python sprite.py "$@"
+fi
+if [[ $# == 0 ]] && /usr/bin/curl -fsS --max-time 1 http://127.0.0.1:8766/health >/dev/null; then
+  exec open http://127.0.0.1:8766/#sprite
+fi
+exec .venv/bin/python sprite.py run --open "$@"

@@ -11,7 +11,7 @@ import math
 import re
 import time
 
-from market_data import api_rows, bao_connection, decimal, source_code
+from market_data import SHANGHAI, api_rows, bao_connection, decimal, source_code
 
 LOG = logging.getLogger("details")
 MINUTE_URL = "https://web.ifzq.gtimg.cn/appstock/app/minute/query"
@@ -140,10 +140,16 @@ def http_json(url, params, referer, *, callback=None):
 
 
 def intraday(symbol, day):
-    result = http_json(MINUTE_URL, {"code": symbol}, "https://gu.qq.com/")
-    wrapped = result.get("data", {}).get(symbol, {}).get("data", {})
-    if wrapped.get("date") != day.strftime("%Y%m%d"):
-        raise ValueError("分时日期与复盘日期不符")
+    stamp = day.strftime("%Y%m%d")
+    if day == dt.datetime.now(SHANGHAI).date():
+        result = http_json(MINUTE_URL, {"code": symbol}, "https://gu.qq.com/")
+        wrapped = result.get("data", {}).get(symbol, {}).get("data", {})
+    else:
+        result = http_json(MINUTE_URL.replace("/minute/", "/day/"), {"code": symbol}, "https://gu.qq.com/")
+        days = (result.get("data") or {}).get(symbol, {}).get("data", [])
+        wrapped = next((row for row in days if row.get("date") == stamp), {})
+    if wrapped.get("date") != stamp:
+        raise ValueError("免费分时历史未覆盖该复盘日期")
     points = {}
     previous_cum = 0.0
     minimum, maximum = math.inf, -math.inf
@@ -162,9 +168,8 @@ def intraday(symbol, day):
         minimum, maximum = min(minimum, price), max(maximum, price)
         amount = cum - previous_cum if cum is not None and previous_cum is not None and cum >= previous_cum else None
         previous_cum = cum
-        vwap = cum / (lots * 100) if cum is not None and lots and lots > 0 else None
-        if vwap is not None and not (minimum - .03 <= vwap <= maximum + .03):
-            vwap = None
+        vwap = next((candidate for scale in (100, 1) if cum is not None and lots and lots > 0
+                     and minimum - .03 <= (candidate := cum / (lots * scale)) <= maximum + .03), None)
         points[stamp] = [stamp, price, round(vwap, 4) if vwap is not None else None, amount]
     return [points[stamp] for stamp in sorted(points)]
 
@@ -252,7 +257,8 @@ def web_details(stock, day):
 
 def extend_details(db, session, *, refresh_feeds=False):
     day = dt.date.fromisoformat(session["date"])
-    stocks = session["stocks"]
+    stocks = list({stock["symbol"]: stock for stock in
+                   [*(session.get("observation") or {}).get("stocks", []), *session["stocks"]]}.values())
     if not stocks:
         return
     old = {symbol: json.loads(payload) for symbol, payload in db.execute(

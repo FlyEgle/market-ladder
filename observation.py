@@ -8,19 +8,31 @@ import logging
 from contextlib import suppress
 from statistics import median
 
-from market_data import SHANGHAI, api_rows, bao_connection, connect_tdx, day_history, decimal, get_profit, limit_price, market_board, price_tick, risky_name
+from market_data import SHANGHAI, api_rows, bao_connection, connect_tdx, day_history, decimal, get_profit, growth_board, limit_price, market_board, price_tick, risky_name
 
 LOG = logging.getLogger("observation")
-QUOTE_FIELDS = ("close", "previous", "high", "upper", "amount", "lots")
+QUOTE_FIELDS = ("close", "previous", "high", "upper", "amount", "lots", "turnover", "activity", "bid", "bidLots")
 MIN_AMOUNT = 50_000_000
 
 
 def archive_quotes(regular):
-    return {symbol: {"name": row["name"], **{key: str(row[key]) if row[key] is not None else None for key in QUOTE_FIELDS}}
+    return {symbol: {"name": row["name"], **{key: str(row[key]) if row.get(key) is not None else None for key in QUOTE_FIELDS}}
             for symbol, row in regular.items()}
 
 
-def rank_sectors(membership, stocks):
+def quote_change(row):
+    last, previous = decimal(row.get("close")), decimal(row.get("previous"))
+    return float((last / previous - 1) * 100) if last and last > 0 and previous and previous > 0 else None
+
+
+def group_strength(symbols, quotes):
+    changes = [change for symbol in symbols if (change := quote_change(quotes.get(symbol, {}))) is not None]
+    return {"average": round(sum(changes) / len(changes), 4) if changes else None,
+            "median": round(median(changes), 4) if changes else None,
+            "sample": len(changes), "pure": bool(changes and len(changes) * 2 >= len(symbols) and median(changes) > .5)}
+
+
+def rank_sectors(membership, stocks, quotes):
     for kind, limit in (("concept", 3), ("industry", 2)):
         ranked = []
         for group in membership:
@@ -29,7 +41,10 @@ def rank_sectors(membership, stocks):
             hits = [stocks[symbol] for symbol in group["symbols"] if symbol in stocks]
             if not hits:
                 continue
-            ranked.append({**group, "count": len(hits),
+            strength = group_strength(group["symbols"], quotes)
+            if not strength["pure"]:
+                continue
+            ranked.append({**group, **strength, "count": len(hits),
                            "effective": sum(.5 if row["onePrice"] else 1 for row in hits),
                            "ratio": len(hits) / len(group["symbols"]), "height": max(row["streak"] for row in hits)})
         if not ranked:
@@ -44,10 +59,22 @@ def rank_sectors(membership, stocks):
 
 def strong_quote(symbol, row):
     close, high, upper, previous, amount = (decimal(row.get(key)) for key in ("close", "high", "upper", "previous", "amount"))
+    turn = decimal(row.get("turnover"))
     if (None in (close, high, upper, previous) or not 0 < previous < close <= high < upper
-            or upper != limit_price(previous, symbol) or (high - close) * 100 >= close * 3):
+            or upper != limit_price(previous, symbol) or (high - close) * 100 >= close * 3
+            or turn is None or turn < 3 or (close - previous) * 100 < previous * (6 if growth_board(symbol) else 4)):
         return None
-    return (high - close) / close, market_board(symbol) != "创业板", -(close / previous - 1), -(amount or 0), symbol
+    ratio = decimal(row.get("activity"))
+    return float((close / previous - 1) * 100), float(ratio) if ratio is not None and ratio > 0 else None
+
+
+def strong_score(row, sector):
+    # Compare returns in percentage points. A log transform keeps an extreme
+    # volume ratio from dominating the price-strength ranking.
+    from math import log2
+    relative = row["change"] - sector["median"]
+    activity = row["activity"]
+    return .65 * relative + .35 * 4 * log2(max(activity, .01))
 
 
 def trading_dates(bs, day):
@@ -131,10 +158,16 @@ def fill_seals(stocks, ranks, stamp, provider, preferred):
     return filled, len(incomplete) - filled
 
 
-def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=False, preferred=None):
+def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=False, preferred=None,
+                  exclude_loss=False, exclude_star=False):
     stamp = session["date"]
     day = dt.date.fromisoformat(stamp)
-    stocks = {row["symbol"]: dict(row) for row in session["stocks"] if row["code"] not in excluded_codes}
+    def pool_market(symbol):
+        return not exclude_star or market_board(symbol) != "科创板"
+
+    stocks = {row["symbol"]: dict(row) for row in session["stocks"]
+              if row["code"] not in excluded_codes and pool_market(row["symbol"])
+              and (not exclude_loss or (row.get("profit") is not None and row["profit"] >= 0))}
     issues = [item["label"] for item in session["issues"]]
     if imported and len(quotes) < session["coverage"]["quotes"] - session["coverage"].get("risky", 0):
         issues.append(f"历史有效收盘快照 {len(quotes):,} 只，部分强势跟踪候选可能缺漏")
@@ -144,12 +177,12 @@ def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=Fal
         for record in json.loads(path.read_text(encoding="utf-8")):
             symbol = record["code"].replace(".", "")
             name = quotes.get(symbol, {}).get("name") or record["code_name"]
-            if (market_board(symbol) and symbol[2:] not in excluded_codes and record["type"] == "1" and
+            if (market_board(symbol) and pool_market(symbol) and symbol[2:] not in excluded_codes and record["type"] == "1" and
                 record["status"] == "1" and record["ipoDate"] and record["ipoDate"] <= stamp and not record["outDate"]
                 and not risky_name(name)):
                 universe.add(symbol)
     else:
-        universe.update(symbol for symbol in quotes if symbol[2:] not in excluded_codes)
+        universe.update(symbol for symbol in quotes if symbol[2:] not in excluded_codes and pool_market(symbol))
         issues.append("缺少选股日股票主档，板块占比按已归档范围估算")
     membership = [{**group, "full": group.get("full", True), "symbols": sorted(set(group["symbols"]) & universe)}
                   for group in session["membership"] if group["kind"] == "concept"]
@@ -170,7 +203,9 @@ def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=Fal
         else:
             issues.append("缺少选股日的完整行业成分")
 
-        ranks = list(rank_sectors(membership, stocks))
+        ranks = list(rank_sectors(membership, stocks, quotes))
+        if len(ranks) < 5:
+            issues.append("满足中位涨幅 >0.5% 和快照覆盖条件的板块不足五个")
         filled, missing = fill_seals(stocks, ranks, stamp, provider, preferred)
         candidates = {symbol: key for symbol in (universe & quotes.keys()) - stocks.keys()
                       if (key := strong_quote(symbol, quotes[symbol])) is not None}
@@ -189,7 +224,7 @@ def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=Fal
             if symbol in evaluated:
                 return evaluated[symbol]
             try:
-                info = verify_strong(db, bs, symbol, quotes[symbol], day, past, reconnect)
+                info = verify_strong(db, bs, symbol, quotes[symbol], day, past, reconnect, exclude_loss=exclude_loss)
             except (RuntimeError, OSError) as error:
                 LOG.warning("%s 强势股复核失败：%s", symbol, error)
                 unavailable.add(symbol)
@@ -207,12 +242,9 @@ def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=Fal
             core = sorted((row for row in hits if row["symbol"] not in lead_symbols and
                            row.get("openTimes") is not None and row["openTimes"] <= 1),
                           key=lambda row: (-row["amount"], row["symbol"]))[:2]
-            strong = []
-            for symbol in sorted(set(rank["symbols"]) & candidates.keys(), key=candidates.__getitem__):
-                if row := qualify(symbol):
-                    strong.append(row)
-                if len(strong) == 4:
-                    break
+            eligible = [row for symbol in sorted(set(rank["symbols"]) & candidates.keys())
+                        if (row := qualify(symbol)) is not None]
+            strong = sorted(eligible, key=lambda row: (-strong_score(row, rank), -row["change"], row["symbol"]))[:4]
 
             codes = []
             for role, rows in (("前排龙头", leads), ("容量核心", core), ("强势跟踪", strong)):
@@ -221,10 +253,15 @@ def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=Fal
                     stock = selected.setdefault(symbol, {field: row[field] for field in
                         ("symbol", "code", "name", "market", "close", "upper", "change", "amount", "profit", "report", "published")})
                     stock.update({field: row[field] for field in
-                                  ("streak", "firstSeal", "openTimes", "minuteSealEstimate", "medianAmount20", "wickPct") if field in row})
-                    stock.setdefault("tags", []).append({"sector": key, "role": role})
+                                  ("streak", "firstSeal", "openTimes", "minuteSealEstimate", "medianAmount20", "wickPct",
+                                   "turnover", "activity", "sealAmount", "industry") if field in row})
+                    stock["isST"] = False
+                    tag = {"sector": key, "role": role}
+                    if role == "强势跟踪":
+                        tag["score"] = round(strong_score(row, rank), 4)
+                    stock.setdefault("tags", []).append(tag)
                     codes.append(symbol)
-            sectors.append({field: rank[field] for field in ("kind", "name", "count", "effective", "ratio", "height", "score")}
+            sectors.append({field: rank[field] for field in ("kind", "name", "count", "effective", "ratio", "height", "score", "average", "median", "sample")}
                            | {"key": key, "size": len(rank["symbols"]), "codes": codes})
 
         if unavailable:
@@ -233,7 +270,8 @@ def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=Fal
             issues.append(f"{filled} 只涨停股以通达信 1 分钟线估算首封或炸板，分钟内事件可能漏计")
         if missing:
             issues.append(f"{missing} 只涨停股首封或炸板待核验，炸板字段空缺的个股不入选容量核心")
-        payload = {"version": 1, "sourceDate": stamp, "targetDate": target, "issues": issues,
+        payload = {"version": 2, "sourceDate": stamp, "targetDate": target, "issues": issues,
+                   "filters": {"excludeLoss": exclude_loss, "excludeStar": exclude_star},
                    "sectors": sectors, "stocks": list(selected.values())}
         with db:
             db.execute("INSERT OR REPLACE INTO observation_pool VALUES (?, ?, ?)",
@@ -246,7 +284,7 @@ def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=Fal
             bs.logout()
 
 
-def verify_strong(db, bs, symbol, quote, day, dates, reconnect):
+def verify_strong(db, bs, symbol, quote, day, dates, reconnect, *, exclude_loss=False):
     history = day_history(bs, symbol, dt.date.fromisoformat(dates[0]), day)
     final = history.get(dates[-1])
     if not final or final.get("isST") not in ("0", "1"):
@@ -258,22 +296,28 @@ def verify_strong(db, bs, symbol, quote, day, dates, reconnect):
         return None
     close, high, previous = (price_tick(decimal(final.get(key))) for key in ("close", "high", "preclose"))
     upper = decimal(quote["upper"])
+    turn = decimal(final.get("turn"))
+    signal = strong_quote(symbol, {**quote, "high": high, "previous": previous, "turnover": turn})
     if (None in (close, high, previous) or previous <= 0 or close != decimal(quote["close"]) or upper != limit_price(previous, symbol)
-            or strong_quote(symbol, {**quote, "high": high, "previous": previous}) is None):
+            or signal is None):
         return None
 
     report = db.execute("SELECT payload FROM fundamentals WHERE day=? AND symbol=?", (dates[-1], symbol)).fetchone()
-    report = json.loads(report[0]) if report and report[0] else get_profit(bs, symbol, day, reconnect)
-    profit = decimal(report.get("netProfit")) if report else None
-    if profit is None:
-        raise RuntimeError("净利润暂缺")
-    with db:
-        db.execute("INSERT OR REPLACE INTO fundamentals VALUES (?, ?, ?)", (dates[-1], symbol, json.dumps(report)))
-    if profit < 0:
+    report = json.loads(report[0]) if report and report[0] else {}
+    if exclude_loss and not report:
+        report = get_profit(bs, symbol, day, reconnect) or {}
+        if report:
+            with db:
+                db.execute("INSERT OR REPLACE INTO fundamentals VALUES (?, ?, ?)", (dates[-1], symbol, json.dumps(report)))
+    profit = decimal(report.get("netProfit"))
+    if exclude_loss and (profit is None or profit < 0):
         return None
+    change, activity = signal
     return {"symbol": symbol, "code": symbol[2:], "name": quote["name"], "market": market_board(symbol),
-            "close": float(close), "upper": float(upper), "change": float((close / previous - 1) * 100),
-            "amount": float(amounts[-1]), "profit": float(profit), "report": report["statDate"], "published": report["pubDate"],
+            "close": float(close), "upper": float(upper), "change": change,
+            "amount": float(amounts[-1]), "profit": float(profit) if profit is not None else None,
+            "report": report.get("statDate"), "published": report.get("pubDate"), "turnover": float(turn),
+            "activity": activity if activity is not None else float(amounts[-1] / median(amounts)),
             "medianAmount20": float(median(amounts)), "wickPct": float((high - close) / close * 100)}
 
 

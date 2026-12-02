@@ -6,9 +6,10 @@ from datetime import datetime
 from math import ceil
 from statistics import median
 
-from market_data import SHANGHAI
+from market_data import SHANGHAI, growth_board
 
 HISTORY = 20
+MIN_SAMPLES = 12
 COOLDOWN = 300
 MAX_GAP = 9
 FAST = "60秒点火"
@@ -47,6 +48,7 @@ class Snapshot:
     shares: float
     upper: float
     source: str
+    reference: float | None = None
 
     @property
     def vwap(self):
@@ -66,19 +68,23 @@ class Bar:
 
 
 def baseline(history, days, *, width=1):
-    """Use exactly the latest 20 dated sessions before the evaluation date."""
+    """Estimate each slot independently over the latest 20 trading sessions."""
     prior = days[-HISTORY:]
-    if len(prior) != HISTORY:
+    if len(prior) < MIN_SAMPLES:
         return {}, {}
     by_slot = [history.get(day, {}) for day in prior]
     totals = {}
     windows = {}
-    for slot in set.intersection(*(set(day) for day in by_slot)):
-        totals[slot] = median(day[slot].amount for day in by_slot)
+    for slot in set.union(*(set(day) for day in by_slot)):
+        samples = [day[slot].amount for day in by_slot if slot in day]
+        if len(samples) >= MIN_SAMPLES:
+            totals[slot] = median(samples)
         slots = range(slot - 4, slot + 1)
         if width == 1 and bar_segment(slot) and bar_segment(slot - 4) == bar_segment(slot):
-            if all(all(point in day for point in slots) for day in by_slot):
-                windows[slot] = median(sum(day[point].amount for point in slots) for day in by_slot)
+            samples = [sum(day[point].amount for point in slots) for day in by_slot
+                       if all(point in day for point in slots)]
+            if len(samples) >= MIN_SAMPLES:
+                windows[slot] = median(samples)
     return totals, windows
 
 
@@ -129,14 +135,15 @@ class Tape:
             return None, []
         ticks = self.ticks[point.symbol]
         prev = ticks[-1] if ticks else None
-        if prev and point.timestamp <= prev.timestamp and prev.source == point.source:
+        if prev and point.timestamp <= prev.timestamp:
             return None, []
         if prev and (prev.source != point.source or segment(prev.timestamp) != phase
-                     or point.timestamp - prev.timestamp > MAX_GAP or point.timestamp <= prev.timestamp
+                     or point.timestamp - prev.timestamp > MAX_GAP
                      or point.amount < prev.amount or point.shares < prev.shares):
             ticks.clear()
             self.builder.pop(point.symbol, None)
-            self.minutes[point.symbol].clear()
+            if segment(prev.timestamp) != phase or point.amount < prev.amount:
+                self.minutes[point.symbol].clear()
             prev = None
         ticks.append(point)
         cutoff = point.timestamp - 60
@@ -155,7 +162,7 @@ class Tape:
             # Minutes are keyed by closing boundary, in (start, end].
             slot = time_slot(ceil(point.timestamp / 60) * 60)
             event = fast_signal(point, ticks[0], max(tick.price for tick in ticks), minute.get(slot, 0),
-                                self.stocks[point.symbol]["market"] == "创业板")
+                                growth_board(point.symbol))
             if event:
                 signals.append(event)
         if completed:
@@ -169,6 +176,15 @@ class Tape:
                 self.cooldowns[key] = point.timestamp
                 emitted.append(event)
         return completed, emitted
+
+    def rolling(self, point):
+        ticks = self.ticks.get(point.symbol)
+        if not ticks or not 0 <= point.timestamp - 60 - ticks[0].timestamp <= 6:
+            return None, None
+        slot = time_slot(ceil(point.timestamp / 60) * 60)
+        median_amount = self.references.get(point.symbol, ({}, {}))[0].get(slot, 0)
+        amount = point.amount - ticks[0].amount
+        return amount, amount / median_amount if median_amount > 0 else None
 
     def build_bar(self, point, prev):
         symbol = point.symbol

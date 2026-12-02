@@ -13,27 +13,28 @@
 <header class="top">
   <div class="shell top-inner">
     <a class="brand" href="#overview" aria-label="返回涨停复盘概览"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>收盘研究台</a>
-    <nav aria-label="页面导航"><a class="current" href="#overview">概览</a><a href="#sectors">板块</a><a href="#ladder">天梯</a><a href="#watch">观察池</a><a href="#stocks">明细</a></nav>
+    <nav aria-label="页面导航"><a class="current" href="#overview">收盘复盘</a><a href="#watch">次日观察池</a><a href="#sprite">短线精灵盯盘</a><a href="#settings">飞书配置</a></nav>
+    <button class="reset theme-switch" id="theme-switch" type="button" aria-label="切换深浅色模式">深色</button>
   </div>
 </header>
 <main class="shell" id="overview">
-  <section class="hero" aria-labelledby="title">
+  <section class="hero" id="review-head" aria-labelledby="title">
     <div>
       <h1 id="title">涨停复盘</h1>
-      <div class="scope" aria-label="收录范围"><span>沪市主板</span><span>深市主板</span><span>创业板</span><span>已过滤 ST 与亏损股</span><span id="excluded-stocks" hidden></span></div>
+      <div class="scope" aria-label="收录范围"><span>沪深主板</span><span>创业板</span><span>科创板</span><span>过滤 ST</span><span id="excluded-stocks" hidden></span></div>
     </div>
     <div class="datebox"><label for="trade-day">交易日</label><select id="trade-day"></select></div>
   </section>
 
-  <section id="kpis" class="kpis" aria-label="收盘概览"></section>
-  <details id="quality" class="quality"></details>
-  <div class="layout">
+  <section id="kpis" class="kpis" aria-label="收盘概览" data-page="review"></section>
+  <details id="quality" class="quality" data-page="review"></details>
+  <div class="layout" data-page="review">
     <section class="panel" id="sectors">
       <div class="panel-head">
-        <div><h2>板块涨停分布</h2><p class="panel-note" id="board-note"></p></div>
+        <div><h2>板块主线</h2><p class="panel-note" id="board-note"></p></div>
         <div class="tabs" id="group-types" aria-label="板块类型">
-          <button class="tab" data-kind="industry" aria-pressed="true">行业云图</button>
-          <button class="tab" data-kind="concept" aria-pressed="false">概念排名</button>
+          <button class="tab" data-kind="concept" aria-pressed="true">概念主线</button>
+          <button class="tab" data-kind="industry" aria-pressed="false">行业云图</button>
         </div>
       </div>
       <div id="industry-panel" class="industry-panel">
@@ -49,25 +50,31 @@
       <div id="ladder-list" class="ladder-body"></div>
     </section>
   </div>
-  <section id="watch" class="panel watch-panel" aria-labelledby="watch-title">
+  <section id="watch" class="panel watch-panel" aria-labelledby="watch-title" data-page="watch" hidden>
     <div class="panel-head">
       <div><h2 id="watch-title">次日观察池</h2><p class="panel-note" id="watch-date"></p></div>
-      <div class="watch-actions"><a class="reset" href="http://127.0.0.1:8766/" target="_blank" rel="noopener">短线精灵</a><button class="reset" id="watch-export" hidden>导出 JSON</button></div>
+      <div class="watch-actions"><a class="reset" href="#sprite">短线精灵</a><button class="reset" id="watch-export" hidden>导出 JSON</button></div>
     </div>
+    <form class="watch-settings" id="watch-settings" hidden>
+      <label><input type="checkbox" id="exclude-loss"> 剔除亏损股</label>
+      <label><input type="checkbox" id="exclude-star"> 剔除科创板</label>
+      <button class="reset" type="submit">保存选池设置</button>
+      <span id="watch-settings-status" role="status"></span>
+    </form>
     <div id="watch-empty" class="empty" hidden>该日尚无已归档观察池。</div>
     <div id="watch-content" hidden>
       <div id="watch-sectors" class="watch-sectors" role="group" aria-label="观察池板块"></div>
       <details id="watch-issues" class="watch-issues" hidden><summary>数据覆盖提示</summary><ul></ul></details>
       <div class="overflow">
-        <table aria-label="观察池个股"><thead><tr><th scope="col">股票</th><th scope="col">入池角色</th><th scope="col">收盘价</th><th scope="col">涨幅</th><th scope="col">当日成交额</th><th scope="col">20 日成交额中位数</th><th scope="col">首封 / 炸板</th></tr></thead><tbody id="watch-rows"></tbody></table>
+        <table aria-label="观察池个股"><thead><tr><th scope="col">股票</th><th scope="col">入池角色</th><th scope="col">涨幅</th><th scope="col">换手率</th><th scope="col">量比</th><th scope="col">20 日成交额中位数</th><th scope="col">首封 / 炸板</th></tr></thead><tbody id="watch-rows"></tbody></table>
       </div>
     </div>
   </section>
-  <section id="stocks" class="panel stocks-panel">
+  <section id="stocks" class="panel stocks-panel" data-page="review">
     <div class="panel-head"><div><h2>全部涨停股</h2><p class="panel-note">默认按板位、首封时间和成交额排列</p></div><button class="reset" id="clear">重置筛选</button></div>
     <div class="filters">
       <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索股票或代码" aria-label="搜索股票或代码"></label>
-      <select id="markets" aria-label="筛选市场"><option value="">全部市场</option><option>沪市主板</option><option>深市主板</option><option>创业板</option></select>
+      <select id="markets" aria-label="筛选市场"><option value="">全部市场</option><option>沪市主板</option><option>深市主板</option><option>创业板</option><option>科创板</option></select>
       <select id="sort" aria-label="排序"><option value="streak">按板位</option><option value="amount">按成交额</option><option value="time">按首封时间</option></select>
       <div id="result-count" class="filter-label" aria-live="polite"></div>
     </div>
@@ -76,7 +83,22 @@
       <table><thead><tr><th scope="col">股票</th><th scope="col">板位</th><th scope="col">行业</th><th scope="col">收盘价</th><th scope="col">涨幅</th><th scope="col">成交额</th><th scope="col">首封</th><th scope="col">炸板</th></tr></thead><tbody id="stock-rows"></tbody></table>
     </div>
   </section>
-  <footer class="foot"><span>股票可归属多个概念，个股总数按证券代码去重。</span><span id="capture"></span></footer>
+  <footer class="foot" data-page="review"><span>股票可归属多个概念，个股总数按证券代码去重。</span><span id="capture"></span></footer>
+  <section id="sprite" data-page="sprite" hidden>
+    <div id="sprite-offline" class="panel empty"><a href="http://127.0.0.1:8766/#sprite">打开本机短线精灵</a> · 需先运行「短线精灵.command」</div>
+    <!--SPRITE_VIEW-->
+  </section>
+  <section id="settings" data-page="settings" class="panel settings-panel" hidden>
+    <div class="panel-head"><div><h2>飞书配置</h2><p class="panel-note" id="feishu-status"></p></div></div>
+    <p id="settings-offline" class="empty"><a href="http://127.0.0.1:8766/#settings">打开本机工作台配置飞书</a></p>
+    <form id="feishu-form" hidden>
+      <label>机器人 Webhook <input id="feishu-webhook" type="password" autocomplete="off" placeholder="留空保留已保存的地址"></label>
+      <label>签名密钥 <input id="feishu-secret" type="password" autocomplete="off" placeholder="留空保留已保存的密钥"></label>
+      <label class="setting-toggle"><input type="checkbox" id="feishu-enabled"> 开启飞书实发</label>
+      <div class="setting-actions"><button class="reset" type="submit">保存配置</button><button class="reset" type="button" id="test-card">发送测试卡片</button></div>
+      <p id="settings-status" role="status"></p>
+    </form>
+  </section>
 </main>
 <dialog id="detail" aria-labelledby="detail-title">
   <header class="detail-head">
@@ -85,7 +107,7 @@
     <form method="dialog"><button class="reset">关闭</button></form>
   </header>
   <div class="detail-body">
-    <section id="detail-metrics" class="metric-strip" aria-label="估值与财务指标"></section>
+    <section id="detail-metrics" class="metric-strip" aria-label="行情特征"></section>
     <div class="detail-grid">
       <section class="chart-panel" aria-label="股价图">
         <header class="chart-nav"><span class="chart-title">股票走势</span><div class="tabs" id="detail-periods" aria-label="行情周期">
@@ -115,14 +137,16 @@
     </div>
     <div id="detail-data" class="detail-facts"></div>
     <p id="detail-groups" class="detail-groups"></p>
+    <details class="detail-valuation"><summary>估值与财报</summary><div id="detail-finance" class="metric-strip"></div></details>
   </div>
 </dialog>
 <script id="data" type="application/json"><!--DATA--></script>
 <script>
 const data = JSON.parse(document.getElementById('data').textContent);
+const served = <!--SERVED-->;
 const $ = (id) => document.getElementById(id);
 const market = $('markets'), search = $('search'), sort = $('sort');
-let state = { day: data[0]?.date, kind:'industry', group:'', level:0 };
+let state = { day: data[0]?.date, kind:'concept', group:'', level:0 };
 const expanded = new Set();
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const value = (n) => typeof n === 'number' ? n.toLocaleString('zh-CN', {maximumFractionDigits:0}) : '—';
@@ -154,7 +178,8 @@ function overview(session) {
     kpi('涨停行业', value(byBoard('industry')), '个 · 有涨停成分') +
     kpi('涨停概念', conceptMissing ? '—' : value(byBoard('concept')), conceptMissing ? '等待通达信成分映射' : '个 · 有涨停成分');
   const issues = session?.issues || [{ label:'等待首次收盘归档', count:null }];
-  const extra = session ? '报价 ' + value(session.coverage.quotes) + ' / ' + value(session.coverage.expected) + ' · ' + value(session.coverage.loss) + ' 只涨停候选因亏损剔除' : '';
+  const extra = session ? '报价 ' + value(session.coverage.quotes) + ' / ' + value(session.coverage.expected) +
+    (session.schemaVersion >= 2 ? ' · 已收录 ' + value(session.coverage.loss) + ' 只亏损涨停股' : '') : '';
   const excluded = session?.coverage.exclusionListSize || 0;
   $('excluded-stocks').hidden = !excluded;
   $('excluded-stocks').textContent = '排除名单 ' + value(excluded) + ' 只';
@@ -174,7 +199,7 @@ function renderBoards(session) {
   const rows = (session?.groups || []).filter(row => row.kind === state.kind);
   const industry = state.kind === 'industry';
   for (const btn of $('group-types').querySelectorAll('button')) btn.setAttribute('aria-pressed', btn.dataset.kind === state.kind);
-  $('board-note').textContent = industry ? '面积为涨停家数，色深为有效涨停数（一字板计半）' : '按有效涨停数排序，一字板计半';
+  $('board-note').textContent = industry ? '面积为涨停家数，色深为有效涨停数（一字板计半）' : '中位涨幅 >0.5% 且样本充足的主线优先';
   $('industry-panel').hidden = !industry;
   $('boards').hidden = industry;
   const focusGroup = document.activeElement?.dataset.group;
@@ -188,13 +213,13 @@ function renderBoards(session) {
     renderIndustryCloud(rows, session);
     return;
   }
-  const max = Math.max(1, ...rows.map(row => row.effective));
-  $('boards').innerHTML = rows.length ? rows.map((row, i) =>
+  const heads = '<div class="board-head"><span>概念</span><span>均涨幅</span><span>涨停家数 / 占比</span><span>领涨龙</span></div>';
+  $('boards').innerHTML = rows.length ? heads + rows.map((row, i) =>
     '<button class="board-item" data-group="' + esc(row.key) + '" aria-pressed="' + (state.group === row.key) + '">' +
-    '<span class="rank">' + (i + 1) + '</span><span class="board-name" title="' + esc(row.name) + '">' +
-    esc(row.name) + '</span>' +
-    '<span class="board-bar" aria-hidden="true"><i style="width:' + (row.effective / max * 100) + '%"></i></span>' +
-    '<span class="board-count">' + row.count + ' 只</span></button>'
+    '<span class="board-name"><small class="rank">' + (i + 1) + '</small>' + esc(row.name) +
+    (row.pure ? '<small class="theme-tag">主线</small>' : '') + '</span><span class="board-gain ' + (row.average >= 0 ? 'up' : 'down') + '">' + pct(row.average) +
+    '</span><span class="board-count">' + row.count + ' 只 / ' + (row.ratio == null ? '—' : (100 * row.ratio).toFixed(1) + '%') +
+    '</span><span class="board-lead">' + esc(row.leader?.name || '—') + '</span></button>'
   ).join('') : session ? '<div class="empty">' +
     (session.issues.some(item => item.label.includes('通达信')) ? '通达信概念成分待核验。' : '本日未匹配到有确认涨停的概念。') + '</div>' : pending;
   if (focusGroup) [...$('boards').children].find(button => button.dataset.group === focusGroup)?.focus({preventScroll:true});
@@ -212,14 +237,23 @@ function ladderRows(session) {
 
 function renderLadder(session) {
   const levels = ladderRows(session);
+  const leaders = (session?.groups || []).filter(row => row.kind === 'concept');
   $('clear-ladder').hidden = !state.level;
   $('ladder-list').innerHTML = levels.length ? levels.map(([count, rows]) => {
     const isOpen = expanded.has(count);
     const visible = isOpen ? rows : rows.slice(0,9);
     return '<div class="level"><button class="level-title" data-level="' + count + '" aria-pressed="' + (state.level === count) +
       '" title="点击筛选这个板位"><strong>' + esc(levelName(count)) + '</strong><span>' + rows.length + ' 只</span></button><div class="cards">' +
-      visible.map(row => '<button class="stock-card" data-stock="' + esc(row.symbol) + '"><b>' + esc(row.name) +
-        '</b><small>' + esc(row.code) + '</small><em>' + esc(pct(row.change)) + '</em></button>').join('') +
+      visible.map(row => {
+        const theme = leaders.find(group => group.key === state.group && row.groups.includes(group.key)) ||
+                      leaders.find(group => group.pure && row.groups.includes(group.key)) ||
+                      leaders.find(group => row.groups.includes(group.key));
+        const seal = row.onePrice ? '一字' : row.openTimes == null ? '换手 · 炸板待核验' : '换手 · 炸 ' + row.openTimes;
+        return '<button class="stock-card" data-stock="' + esc(row.symbol) + '"><b>' + esc(row.name) +
+          '</b><small title="' + esc(theme?.name || '') + '">' + esc(theme?.name || cleanIndustry(row.industry)) +
+          '</small><span>' + esc(row.firstSeal || '待核验') + '</span><span>' + esc(seal) +
+          '</span><em>' + money(row.amount) + '</em></button>';
+      }).join('') +
       (rows.length > 9 ? '<button class="reveal" data-reveal="' + count + '">' + (isOpen ? '收起' : '查看全部 ' + rows.length + ' 只') + '</button>' : '') +
       '</div></div>';
   }).join('') : session ? '<div class="empty">当前筛选下没有已确认的涨停股。</div>' : pending;
@@ -258,18 +292,22 @@ function renderFilters() {
 
 function detail(symbol) {
   const session = selected();
-  const stock = session?.stocks.find(item => item.symbol === symbol);
-  if (stock) openStockDetail(stock, session.details?.[symbol] || {});
+  const archived = session?.stocks.find(item => item.symbol === symbol);
+  const watched = session?.observation?.stocks.find(item => item.symbol === symbol);
+  if (archived || watched) openStockDetail({...watched, ...archived,
+    groups: [...new Set([...(archived?.groups || []), ...(watched?.tags || []).map(tag => tag.sector)])]},
+    session.details?.[symbol] || {});
 }
 
 <!--CLOUD_SCRIPT-->
 <!--CHART_SCRIPT-->
 <!--WATCH_SCRIPT-->
+<!--WORKBENCH_SCRIPT-->
 
 document.querySelector('main').addEventListener('click', (event) => {
   const button = event.target.closest('button');
   if (!button) return;
-  if (button.closest('#watch') && !button.dataset.stock) return;
+  if (button.closest('#watch,#sprite,#settings') && !button.dataset.stock) return;
   const {kind, group, level, reveal, stock} = button.dataset;
   if (stock) return detail(stock);
   if (kind && kind !== state.kind) { state.kind = kind; state.group = ''; state.level = 0; }
@@ -300,11 +338,19 @@ sort.addEventListener('change', () => renderStocks(selected()));
 search.addEventListener('input', () => renderStocks(selected()));
 function syncNav() {
   const target = location.hash || '#overview';
+  const page = ['#watch','#sprite','#settings'].includes(target) ? target.slice(1) : 'review';
+  $('review-head').hidden = !['watch','review'].includes(page);
+  $('title').textContent = page === 'watch' ? '次日观察池' : '涨停复盘';
+  document.querySelectorAll('[data-page]').forEach(block => { block.hidden = block.dataset.page !== page; });
   document.querySelectorAll('.top nav a').forEach(item => {
-    const active = item.hash === target;
+    const active = item.hash === (page === 'review' ? '#overview' : target);
     item.classList.toggle('current', active);
     if (active) item.setAttribute('aria-current', 'location'); else item.removeAttribute('aria-current');
   });
+  if (page === 'review' && state.kind === 'industry') renderBoards(selected());
+  if (target === '#stocks' || target === '#sectors' || target === '#ladder') $(target.slice(1))?.scrollIntoView();
+  else window.scrollTo(0,0);
+  openWorkbenchPage(page);
 }
 window.addEventListener('hashchange', syncNav);
 syncNav();

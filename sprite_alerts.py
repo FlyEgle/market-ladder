@@ -8,12 +8,11 @@ import queue
 import threading
 import time
 from collections import defaultdict
-from urllib.parse import urlsplit
 
 import requests
 
 from market_data import SHANGHAI
-from notify import WEBHOOK_PATH, amount, safe, signed
+from notify import amount, safe, signed, valid_webhook
 from sprite_store import open_store
 
 LOG = logging.getLogger("sprite")
@@ -55,21 +54,15 @@ def event_cards(events, stocks, sector_names):
                 "elements": elements}}
 
 
-def valid_webhook(webhook):
-    parts = urlsplit(webhook or "")
-    return (parts.scheme == "https" and parts.netloc == "open.feishu.cn" and not (parts.query or parts.fragment)
-            and WEBHOOK_PATH.fullmatch(parts.path) is not None)
-
-
 class AlertWorker:
-    def __init__(self, path, day, stocks, sectors, webhook=None, secret=""):
+    def __init__(self, path, day, stocks, sectors, webhook=None, secret="", *, channel=None):
         if webhook and not valid_webhook(webhook):
             raise ValueError("飞书 Webhook 配置无效")
         self.path, self.day = path, day
         self.stocks = {row["symbol"]: row for row in stocks}
         self.sectors = {row["key"]: row["name"][3:] if row["kind"] == "industry"
                         and len(row["name"]) > 3 and row["name"][1:3].isdigit() else row["name"] for row in sectors}
-        self.webhook, self.secret = webhook, secret
+        self.channel = channel or (lambda: (webhook, secret))
         self.input = queue.Queue()
         self.thread = threading.Thread(target=self.run, name="feishu", daemon=False)
         self.thread.start()
@@ -107,25 +100,34 @@ class AlertWorker:
 
     def flush(self, http, db, next_send, batch):
         for card_id, payload in event_cards(batch, self.stocks, self.sectors):
+            webhook, _ = self.destination()
             with db:
                 created = db.execute("INSERT OR IGNORE INTO sprite_cards VALUES(?,?,?,?,?)",
                                      (self.day, card_id, time.time(), json.dumps(payload, ensure_ascii=False),
-                                      "pending" if self.webhook else "preview"))
-            if not self.webhook or not created.rowcount:
+                                      "pending" if webhook else "preview"))
+            if not webhook or not created.rowcount:
                 continue
             time.sleep(max(0, next_send - time.monotonic()))
-            state, backoff = self.post(http, payload)
+            webhook, secret = self.destination()
+            state, backoff = self.post(http, payload, webhook, secret) if webhook else ("preview", 0)
             with db:
                 db.execute("UPDATE sprite_cards SET state=? WHERE day=? AND id=?", (state, self.day, card_id))
             next_send = time.monotonic() + max(1.05, backoff)
         return next_send
 
-    def post(self, http, payload):
-        body = json.dumps(signed(payload, self.secret), ensure_ascii=False).encode()
+    def destination(self):
+        try:
+            webhook, secret = self.channel()
+            return (webhook, secret) if valid_webhook(webhook) else (None, "")
+        except (OSError, ValueError, TypeError):
+            return None, ""
+
+    def post(self, http, payload, webhook, secret):
+        body = json.dumps(signed(payload, secret), ensure_ascii=False).encode()
         if len(body) > 19_000:
             return "oversize", 0
         try:
-            response = http.post(self.webhook, data=body, headers={"Content-Type": "application/json"},
+            response = http.post(webhook, data=body, headers={"Content-Type": "application/json"},
                                  timeout=(3, 6), allow_redirects=False)
             if response.status_code in (403, 429):
                 wait = response.headers.get("Retry-After", "")

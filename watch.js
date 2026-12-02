@@ -3,7 +3,9 @@ const watchSectors = $('watch-sectors');
 
 function renderWatch(session) {
   const pool = session?.observation;
-  $('watch-date').textContent = pool ? '盯盘日 ' + pool.targetDate + ' · ' + pool.stocks.length + ' 只（已去重）' : '';
+  $('watch-date').textContent = pool ? '盯盘日 ' + pool.targetDate + ' · ' + pool.stocks.length + ' 只（已去重）' +
+    (pool.filters ? ' · ' + (pool.filters.excludeLoss ? '剔除亏损股' : '包含亏损股') + ' · ' +
+     (pool.filters.excludeStar ? '剔除科创板' : '包含科创板') : ' · 旧版选池规则') : '';
   $('watch-empty').hidden = Boolean(pool);
   $('watch-content').hidden = !pool;
   $('watch-export').hidden = !pool;
@@ -24,12 +26,12 @@ function renderWatch(session) {
   $('watch-rows').innerHTML = rows.length ? rows.map(stock => {
     const tags = watchSector ? stock.tags.filter(tag => tag.sector === watchSector) : stock.tags;
     const name = esc(stock.name) + ' <span>' + esc(stock.code) + '</span>';
-    const stockCell = stock.streak ? '<button class="tname" data-stock="' + esc(stock.symbol) + '">' + name + '</button>' :
-      '<span class="tname watch-name">' + name + '</span>';
+    const stockCell = '<button class="tname" data-stock="' + esc(stock.symbol) + '">' + name + '</button>';
     return '<tr><td>' + stockCell + '</td><td><div class="watch-tags">' + tags.map(tag => '<span class="watch-tag" data-role-label="' +
       esc(tag.role) + '">' + esc(tag.role) + (watchSector ? '' : ' · ' + esc(labels.get(tag.sector))) + '</span>').join('') +
-      '</div></td><td class="num">' + price(stock.close) + '</td><td class="up">' + pct(stock.change) + '</td><td class="num">' +
-      money(stock.amount) + '</td><td class="num">' + money(stock.medianAmount20) + '</td><td class="num">' +
+      '</div></td><td class="up">' + pct(stock.change) + '</td><td class="num">' + (stock.turnover == null ? '—' : stock.turnover.toFixed(2) + '%') +
+      '</td><td class="num">' + (stock.activity == null ? '—' : stock.activity.toFixed(2) + '×') +
+      '</td><td class="num">' + money(stock.medianAmount20) + '</td><td class="num">' +
       esc(stock.firstSeal || '—') + ' / ' + esc(stock.openTimes ?? '—') + (stock.minuteSealEstimate ? '（分钟估算）' : '') + '</td></tr>';
   }).join('') : '<tr><td class="empty" colspan="7">该范围内没有通过筛选的股票。</td></tr>';
 }

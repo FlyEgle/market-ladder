@@ -26,4 +26,10 @@ if [[ ! -e .venv/.market-ladder-ready || requirements.txt -nt .venv/.market-ladd
   touch .venv/.market-ladder-ready
 fi
 caffeinate -i .venv/bin/python dashboard.py refresh "$@"
-open index.html
+if /usr/bin/curl -fsS --max-time 1 http://127.0.0.1:8766/health >/dev/null; then
+  open http://127.0.0.1:8766/
+else
+  rmdir "$lock"
+  trap - EXIT
+  exec .venv/bin/python sprite.py run --open
+fi

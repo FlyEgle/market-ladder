@@ -1,91 +1,23 @@
-<!doctype html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>短线精灵 · 收盘研究台</title>
-<style>
-:root{font:15px/1.45 "PingFang SC","Microsoft YaHei",system-ui,sans-serif;background:#f2f4f7;color:#19253a;--line:#dfe5ed;--muted:#55647a;--up:#aa2a3a;--green:#087d65}
-*{box-sizing:border-box}body{margin:0;min-width:320px}[hidden]{display:none!important}
-header{background:#fff;border-bottom:1px solid var(--line)}header div,main{max-width:1320px;margin:auto;padding:0 26px}
-header div{display:flex;align-items:center;gap:10px;height:54px;font-weight:750}
-header i{display:inline-block;width:5px;height:18px;background:#ac2d3d;border-radius:2px}
-main{padding-top:20px;padding-bottom:32px}h1,h2,p{margin:0}h1{font-size:30px;letter-spacing:-.045em}
-.heading{display:flex;justify-content:space-between;align-items:center;gap:10px;margin-bottom:13px}
-.heading p{font-size:13px;color:var(--muted);margin-top:4px}#mode{font-size:13px;background:#fff;border:1px solid var(--line);border-radius:5px;padding:5px 8px;white-space:nowrap}
-.summary{display:grid;grid-template-columns:repeat(4,1fr);border:1px solid var(--line);border-radius:8px;background:#fff;margin-bottom:12px}
-.summary div{padding:9px 13px}.summary div+div{border-left:1px solid var(--line)}
-.summary small{display:block;color:var(--muted);font-size:13px}.summary b{font-size:19px;line-height:1.4;font-variant-numeric:tabular-nums}
-.workspace{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(275px,1fr);gap:12px;align-items:start}
-section.panel{background:#fff;border:1px solid var(--line);border-radius:8px;overflow:hidden}
-.panel h2{font-size:17px;padding:11px 12px}.hscroll{overflow:auto}
-table{border-collapse:collapse;width:100%;text-align:left;white-space:nowrap;font-variant-numeric:tabular-nums;font-size:13px}
-th,td{padding:7px 8px;border-top:1px solid #ebeff4}th{color:#3d4f66;background:#f0f3f7;font-weight:650}th:first-child,td:first-child{padding-left:12px}
-tr:hover td{background:#f7f9fc}td small{font-size:11px;color:var(--muted);margin-left:3px}td b{font-weight:680}
-.waiting,.is-stale{color:#84550c}.above{color:var(--up);font-weight:680}.below{color:var(--green);font-weight:680}.muted{color:var(--muted)}
-#feed{max-height:576px;overflow:auto}.event{padding:9px 12px;border-top:1px solid #ebeff4}.event>b{color:var(--up)}
-.event p,.empty,details{font-size:13px;color:var(--muted)}.event p{margin-top:4px}.event time{float:right;font-size:12px;color:var(--muted)}
-.empty{padding:12px;border-top:1px solid #ebeff4}details{margin:0 0 12px;background:#fff9ef;border:1px solid #eddcbb;border-radius:6px;padding:6px 9px}
-details summary{cursor:pointer}details ul{margin:6px 0 3px;padding-left:20px}
-@media(max-width:820px){header div,main{padding-left:12px;padding-right:12px}.workspace{grid-template-columns:1fr}}
-@media(max-width:470px){.summary{grid-template-columns:1fr 1fr}.summary div:nth-child(3){border-left:0}.summary div:nth-child(n+3){border-top:1px solid var(--line)}}
-</style>
-</head>
-<body>
-<header><div><i aria-hidden="true"></i>收盘研究台</div></header>
-<main>
-  <div class="heading"><div><h1>短线精灵</h1><p id="date">等待观察池</p></div><span id="mode">连接中</span></div>
-  <div class="summary" aria-label="行情状态">
-    <div><small>监控状态</small><b id="phase">连接中</b></div>
-    <div><small>新鲜报价</small><b id="fresh">—</b></div>
-    <div><small>20 日完整基准</small><b id="ready">—</b></div>
-    <div><small>单轮请求耗时</small><b id="latency">—</b></div>
-  </div>
-  <details id="issues" hidden><summary>数据覆盖</summary><ul></ul></details>
-  <div class="workspace">
-    <section class="panel" aria-labelledby="pool-heading"><h2 id="pool-heading">观察池实时行情</h2><div class="hscroll">
-      <table><thead><tr><th>股票</th><th>最新价</th><th>VWAP</th><th>累计成交额</th><th>1 分钟历史</th><th>报价时间</th></tr></thead><tbody id="quotes"></tbody></table>
-    </div></section>
-    <section class="panel" aria-labelledby="signal-heading"><h2 id="signal-heading">实时信号</h2><div id="feed"></div></section>
-  </div>
-</main>
-<script>
-const byId = id => document.getElementById(id);
-const clockFormat = new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
-const clock = stamp => clockFormat.format(stamp*1000);
-const cash = amount => amount >= 1e8 ? (amount/1e8).toFixed(2)+' 亿' : (amount/1e4).toFixed(2)+' 万';
-const safe = input => String(input ?? '').replace(/[&<>"']/g, ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
-function render(state) {
-  const rows = state.rows || [], events = state.events || [], notes = state.issues || [];
-  byId('date').textContent = state.day ? '盯盘日 '+state.day+(state.poolSource ? ' · 选股日 '+state.poolSource : '') : '等待观察池';
-  byId('mode').textContent = state.send ? '飞书发送' : '飞书预览';
-  byId('phase').textContent = state.phase;
-  byId('fresh').textContent = rows.length ? (state.fresh ?? 0)+' / '+rows.length : '—';
-  byId('ready').textContent = rows.length ? rows.filter(row=>row.history >= 20).length+' / '+rows.length : '—';
-  byId('latency').textContent = state.latency != null ? state.latency+' ms' : '—';
-  byId('issues').hidden = notes.length===0;
-  byId('issues').querySelector('ul').innerHTML=notes.map(note=>'<li>'+safe(note)+'</li>').join('');
-  byId('quotes').innerHTML = rows.length ? rows.map(row=>{
-    const q=row.quote, stale=q && Date.now()/1000-q.time>9;
-    const numbers = q ? '<td class="'+(q.price>=q.vwap?'above':'below')+'">'+q.price.toFixed(2)+'</td><td>'+q.vwap.toFixed(2)+
-      '</td><td>'+cash(q.amount)+'</td>' : '<td>—</td><td>—</td><td>—</td>';
-    return '<tr><td><b>'+safe(row.name)+'</b><small>'+safe(row.code)+'</small></td>'+numbers+'<td class="'+
-      (row.history<20?'waiting':'muted')+'">'+row.history+' / 20 日</td><td class="'+(stale?'is-stale':'muted')+'">'+
-      (q?clock(q.time)+' · '+safe(q.source)+(stale?' · 旧报价':''):'—')+'</td></tr>';
-  }).join('') : '<tr><td class="empty" colspan="6">等待行情与观察池。</td></tr>';
-  byId('feed').innerHTML = events.length ? events.map(event => '<article class="event"><time>'+clock(event.time)+
-    '</time><b>'+safe(event.kind)+'</b><p>'+safe(event.name)+' · '+event.gain.toFixed(2)+'% · '+event.multiple.toFixed(2)+
-    ' 倍量 · '+cash(event.amount)+'</p></article>').join('') :
-    '<div class="empty">'+(rows.length && rows.every(row=>!row.ready) ? '1 分钟历史未达到 20 日，继续采集行情。' : '暂无达到策略条件的信号。')+'</div>';
-}
-async function refresh() {
-  try {
-    const response = await fetch('/state',{cache:'no-store'});
-    if (!response.ok) throw Error('unavailable');
-    render(await response.json());
-  } catch { byId('phase').textContent='监控未连接'; byId('fresh').textContent='—'; }
-  setTimeout(refresh,2000);
-}
-refresh();
-</script>
-</body>
-</html>
+<div class="sprite-heading">
+  <div><h1>短线精灵</h1><p id="sprite-date" class="panel-note"></p></div>
+  <div id="sprite-health" class="sprite-health" aria-live="polite"></div>
+</div>
+<details id="sprite-issues" class="quality" hidden><summary>数据覆盖</summary><ul></ul></details>
+<div class="sprite-layout">
+  <section class="panel sprite-pool" aria-labelledby="sprite-pool-title">
+    <div class="panel-head"><h2 id="sprite-pool-title">观察池</h2>
+      <select id="sprite-sort" aria-label="排序观察池"><option value="gain">按涨幅</option><option value="multiple">按放量倍数</option></select>
+    </div>
+    <div id="sprite-stocks" class="sprite-scroll"></div>
+  </section>
+  <section class="panel sprite-chart" aria-labelledby="sprite-chart-title">
+    <div class="panel-head"><div><h2 id="sprite-chart-title">个股分时</h2><p id="sprite-chart-meta" class="panel-note"></p></div><div id="sprite-last"></div></div>
+    <div class="sprite-legend"><span class="key-price">分时价格</span><span class="key-vwap">VWAP</span><span class="key-amount">分钟成交额</span><span class="key-base">同分钟基准</span></div>
+    <canvas id="sprite-canvas" role="img" tabindex="0" aria-label="股票分时价格、涨跌幅、VWAP、分钟成交额及历史基准"></canvas>
+    <p id="sprite-chart-note" class="sprite-chart-note">从观察池选择一只股票</p>
+  </section>
+  <section class="panel sprite-events" aria-labelledby="sprite-feed-title">
+    <div class="panel-head"><h2 id="sprite-feed-title">实时异动</h2></div>
+    <div id="sprite-events" class="sprite-scroll" aria-label="实时信号与板块共振"></div>
+  </section>
+</div>

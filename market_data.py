@@ -18,7 +18,7 @@ from zoneinfo import ZoneInfo
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 QQUOTE = "https://qt.gtimg.cn/q="
 QUOTE_PATTERN = re.compile(r'v_((?:sh|sz)\d{6})="([^"]+)";')
-A_SHARE = re.compile(r"(?:sh(?:600|601|603|605)|sz(?:000|001|002|003|300|301))\d{3}\Z")
+A_SHARE = re.compile(r"(?:sh(?:600|601|603|605|688)|sz(?:000|001|002|003|300|301))\d{3}\Z")
 PENNY = Decimal("0.01")
 LOG = logging.getLogger("market")
 
@@ -28,6 +28,8 @@ def market_board(symbol):
         return None
     if symbol.startswith(("sz300", "sz301")):
         return "创业板"
+    if symbol.startswith("sh688"):
+        return "科创板"
     return "沪市主板" if symbol.startswith("sh") else "深市主板"
 
 
@@ -43,8 +45,12 @@ def price_tick(value):
     return value.quantize(PENNY, rounding=ROUND_HALF_UP) if value is not None else None
 
 
+def growth_board(symbol):
+    return market_board(symbol) in ("创业板", "科创板")
+
+
 def limit_price(reference, symbol):
-    rate = Decimal("0.20") if market_board(symbol) == "创业板" else Decimal("0.10")
+    rate = Decimal("0.20") if growth_board(symbol) else Decimal("0.10")
     return price_tick(max(reference + PENNY, price_tick(reference * (1 + rate))))
 
 
@@ -84,6 +90,8 @@ def quote_records(raw):
             "name": fields[1], "stamp": fields[30], "close": latest, "previous": prev,
             "open": opened, "high": high, "low": low, "upper": decimal(fields[47]),
             "lots": decimal(fields[6]), "amount": amount, "change": decimal(fields[32]),
+            "turnover": decimal(fields[38]), "activity": decimal(fields[49]) if len(fields) > 49 else None,
+            "bid": decimal(fields[9]), "bidLots": decimal(fields[10]),
         }
 
 
@@ -158,7 +166,7 @@ def get_profit(bs, symbol, day, connect):
 
 
 def day_history(bs, symbol, start, day):
-    fields = "date,code,open,high,low,close,preclose,amount,tradestatus,isST"
+    fields = "date,code,open,high,low,close,preclose,amount,tradestatus,isST,turn"
     data = bs.query_history_k_data_plus(source_code(symbol), fields, start_date=start.isoformat(),
                                        end_date=day.isoformat(), frequency="d", adjustflag="3")
     return {row["date"]: row for row in api_rows(data)}

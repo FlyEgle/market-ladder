@@ -23,22 +23,29 @@ function openStockDetail(stock, data) {
   $('detail-meta').textContent = [stock.code, stock.market, cleanIndustry(stock.industry)].join(' · ');
   $('detail-quote').innerHTML = '<b>' + esc(price(stock.close)) + '</b><span>' + esc(pct(stock.change)) + '</span>';
   const m = data.metrics || {};
+  const concepts = stock.groups.filter(key => key.startsWith('concept:')).map(key => key.substring(8));
   const metrics = [
+    ['当日换手率', metricNumber(stock.turnover ?? m.turnover, '%')], ['收盘封单额', money(stock.sealAmount)],
+    ['收盘成交额', money(stock.amount)], ['涨停价', price(stock.upper)],
+    ['量比', metricNumber(stock.activity, '×')], ['概念共振', concepts.length ? concepts.length + ' 个概念' : '—'],
+  ];
+  const finance = [
     ['市盈率 TTM', metricNumber(m.pe, '×')], ['市净率', metricNumber(m.pb, '×')],
-    ['市销率 TTM', metricNumber(m.ps, '×')], ['当日换手', metricNumber(m.turnover, '%')],
+    ['市销率 TTM', metricNumber(m.ps, '×')],
     ['ROE', metricNumber(typeof m.roe === 'number' ? m.roe * 100 : null, '%')],
     ['销售净利率', metricNumber(typeof m.margin === 'number' ? m.margin * 100 : null, '%')],
     ['每股收益 TTM', metricNumber(m.eps, ' 元')], ['净利润', money(stock.profit)],
-    ['估值日期', m.date || '—'], ['财报期末', m.report || stock.report],
-    ['涨停价', price(stock.upper)], ['收盘成交额', money(stock.amount)],
+    ['估值日期', m.date || '—'], ['财报期末', m.report || stock.report || '—'],
   ];
-  $('detail-metrics').innerHTML = metrics.map(([label, val]) =>
+  const renderMetrics = rows => rows.map(([label, val]) =>
     '<div><small>' + esc(label) + '</small><strong>' + esc(val) + '</strong></div>').join('');
-  const facts = [['板位', rowLevel(stock)], ['首封', stock.firstSeal || '待核验'],
-    ['炸板', stock.openTimes ?? '待核验'], ['财报披露', stock.published]];
+  $('detail-metrics').innerHTML = renderMetrics(metrics);
+  $('detail-finance').innerHTML = renderMetrics(finance);
+  $('detail-finance').parentElement.open = false;
+  const facts = stock.streak ? [['板位', rowLevel(stock)], ['首封', stock.firstSeal || '待核验'],
+    ['炸板', stock.openTimes ?? '待核验']] : [['板位', '未涨停'], ['20 日成交额中位数', money(stock.medianAmount20)]];
   $('detail-data').innerHTML = facts.map(([label, val]) => '<span>' + esc(label) + '<b>' + esc(val) + '</b></span>').join('');
-  const groups = stock.groups.filter(key => key.startsWith('concept:')).map(key => key.substring(8));
-  $('detail-groups').textContent = groups.length ? '概念 · ' + groups.join('、') : '';
+  $('detail-groups').textContent = concepts.length ? '相关概念 · ' + concepts.join('、') : '';
   stockDialog.showModal();
   stockDialog.scrollTop = 0;
   showMarketChart();
@@ -233,6 +240,9 @@ function paintMarketChart() {
   const maximumAmount = Math.max(1,...rows.map(getAmount).filter(Number.isFinite));
   const vHeight = (n) => n / maximumAmount * (volumeBottom-volumeTop);
 
+  const theme = getComputedStyle(document.documentElement);
+  const gridColor = theme.getPropertyValue('--line').trim();
+  const labelColor = theme.getPropertyValue('--quiet').trim();
   ctx.font = '11px system-ui, sans-serif';
   ctx.lineWidth = 1;
   ctx.textAlign = 'right';
@@ -240,13 +250,13 @@ function paintMarketChart() {
   for (let i=0;i<5;i++) {
     const grid = top+(priceBottom-top)*i/4;
     const tick = topPrice-(topPrice-bottom)*i/4;
-    ctx.strokeStyle = '#e7edf5';
+    ctx.strokeStyle = gridColor;
     ctx.beginPath(); ctx.moveTo(left,grid); ctx.lineTo(right,grid); ctx.stroke();
-    ctx.fillStyle = prices.label; ctx.fillText(tick.toFixed(2),left-6,grid);
+    ctx.fillStyle = labelColor; ctx.fillText(tick.toFixed(2),left-6,grid);
   }
-  ctx.fillStyle = prices.label;
+  ctx.fillStyle = labelColor;
   ctx.fillText('成交额',left-6,volumeTop+8);
-  ctx.strokeStyle = '#e5ebf3';
+  ctx.strokeStyle = gridColor;
   ctx.beginPath(); ctx.moveTo(left,volumeBottom); ctx.lineTo(right,volumeBottom); ctx.stroke();
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
   if (intraday) {
