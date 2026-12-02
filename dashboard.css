@@ -116,6 +116,7 @@ select {appearance:none;border:1px solid #d9e2ee;border-radius:7px;background-co
 .board-count {text-align:right;font-weight:680;color:var(--red);font-size:13px;white-space:nowrap}
 .empty {padding:22px 14px;color:var(--quiet);font-size:14px;border-top:1px solid var(--line)}
 .stocks-panel,.watch-panel {margin-top:12px}
+.watch-actions {display:flex;gap:5px;align-items:center;white-space:nowrap}
 .watch-sectors {display:flex;gap:6px;overflow:auto;padding:0 13px 10px}
 .watch-sectors button {flex:1 0 auto;min-width:90px;max-width:188px;text-align:left;padding:6px 9px;border:1px solid var(--line);border-radius:6px;background:#f7f9fc}
 .watch-sectors button:hover,.watch-sectors button[aria-pressed="true"] {border-color:#db929b;background:var(--red-soft)}

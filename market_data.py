@@ -75,7 +75,7 @@ def quote_records(raw):
         fields = record.split("~")
         if len(fields) <= 48 or fields[2] != symbol[2:] or not re.fullmatch(r"\d{14}", fields[30]):
             continue
-        latest, prev, opened, high, low = (decimal(fields[i]) for i in (3, 5, 4, 33, 34))
+        latest, prev, opened, high, low = (decimal(fields[i]) for i in (3, 4, 5, 33, 34))
         if len(fields) > 35 and fields[35].count("/") == 2:
             amount = decimal(fields[35].rsplit("/", 1)[1])
         else:
