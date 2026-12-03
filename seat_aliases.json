@@ -1,0 +1,149 @@
+{
+  "checkedOn": "2026-12-02",
+  "entries": [
+    {
+      "name": "财通证券股份有限公司杭州上塘路证券营业部",
+      "alias": "上塘路",
+      "source": "同花顺 iNews",
+      "url": "https://stock.10jqka.com.cn/20240123/c654365122.shtml",
+      "sourceDate": "2024-01-23",
+      "style": "negative"
+    },
+    {
+      "name": "国盛证券有限责任公司宁波桑田路证券营业部",
+      "alias": "宁波桑田路",
+      "source": "同花顺 iNews",
+      "url": "https://stock.10jqka.com.cn/20250211/c665941232.shtml",
+      "sourceDate": "2025-02-11",
+      "style": "positive"
+    },
+    {
+      "name": "国盛证券股份有限公司宁波桑田路证券营业部",
+      "alias": "宁波桑田路",
+      "source": "市场魔方看盘吧",
+      "url": "https://www.kanpanba.com/lhb/seat/b45e50ee9b408de9",
+      "sourceDate": "2026-11-24",
+      "style": "positive"
+    },
+    {
+      "name": "中信证券股份有限公司西安朱雀大街证券营业部",
+      "alias": "方新侠",
+      "source": "证券之星（新浪转载）",
+      "url": "https://k.sina.com.cn/article_1850649324_6e4eaaec02001cdti.html",
+      "sourceDate": "2024-03-11",
+      "style": "positive"
+    },
+    {
+      "name": "兴业证券股份有限公司陕西分公司",
+      "alias": "方新侠",
+      "source": "每日经济新闻",
+      "url": "https://www.nbd.com.cn/rss/toutiao/articles/1534720.html",
+      "sourceDate": "2020-10-28",
+      "style": "positive"
+    },
+    {
+      "name": "国泰海通证券股份有限公司上海长宁区江苏路证券营业部",
+      "alias": "上海江苏路",
+      "source": "同花顺龙虎榜 · 知名游资",
+      "url": "https://data.10jqka.com.cn/market/longhu/code/002812/",
+      "sourceDate": null,
+      "style": "positive"
+    },
+    {
+      "name": "开源证券股份有限公司西安太华路证券营业部",
+      "alias": "西安太华路",
+      "source": "同花顺龙虎榜 · 知名游资",
+      "url": "https://data.10jqka.com.cn/market/longhu/code/002650/",
+      "sourceDate": null,
+      "style": "positive"
+    },
+    {
+      "name": "中国银河证券股份有限公司大连黄河路证券营业部",
+      "alias": "陈小群",
+      "source": "同花顺 iNews",
+      "url": "https://stock.10jqka.com.cn/20250212/c665972269.shtml",
+      "sourceDate": "2025-02-12",
+      "style": "positive"
+    },
+    {
+      "name": "国泰海通证券股份有限公司南京太平南路证券营业部",
+      "alias": "作手新一",
+      "source": "CodeClawBot 龙虎榜",
+      "url": "https://www.codeclawbot.com/lhb?date=2026-11-30&exclude_quant=1&stock=002837&tab=top",
+      "sourceDate": "2026-11-30",
+      "style": "positive"
+    },
+    {
+      "name": "东莞证券股份有限公司北京分公司",
+      "alias": "著名刺客",
+      "source": "每日经济新闻",
+      "url": "https://www.nbd.com.cn/rss/toutiao/articles/1534720.html",
+      "sourceDate": "2020-10-28",
+      "style": "positive"
+    },
+    {
+      "name": "东方财富证券股份有限公司拉萨团结路第一证券营业部",
+      "alias": "拉萨天团",
+      "source": "证券时报",
+      "url": "https://epaper.stcn.com/att/202507/03/ee1b9e7b-7d52-4cb3-9108-ea21074d66e9.pdf#page=1",
+      "sourceDate": "2025-07-03",
+      "style": "retail"
+    },
+    {
+      "name": "东方财富证券股份有限公司拉萨东环路第一证券营业部",
+      "alias": "拉萨天团",
+      "source": "证券时报",
+      "url": "https://epaper.stcn.com/att/202507/03/ee1b9e7b-7d52-4cb3-9108-ea21074d66e9.pdf#page=1",
+      "sourceDate": "2025-07-03",
+      "style": "retail"
+    },
+    {
+      "name": "东方财富证券股份有限公司拉萨东环路第二证券营业部",
+      "alias": "拉萨天团",
+      "source": "证券时报",
+      "url": "https://epaper.stcn.com/att/202507/03/ee1b9e7b-7d52-4cb3-9108-ea21074d66e9.pdf#page=1",
+      "sourceDate": "2025-07-03",
+      "style": "retail"
+    },
+    {
+      "name": "东方财富证券股份有限公司拉萨金融城南环路证券营业部",
+      "alias": "拉萨天团",
+      "source": "证券时报",
+      "url": "https://epaper.stcn.com/att/202507/03/ee1b9e7b-7d52-4cb3-9108-ea21074d66e9.pdf#page=1",
+      "sourceDate": "2025-07-03",
+      "style": "retail"
+    },
+    {
+      "name": "东方财富证券股份有限公司拉萨团结路第二证券营业部",
+      "alias": "拉萨天团",
+      "source": "证券时报",
+      "url": "https://epaper.stcn.com/att/202411/21/1bed5dec-9cfb-4dd5-bd80-cd7ed397a095.pdf#page=1",
+      "sourceDate": "2024-11-21",
+      "style": "retail"
+    },
+    {
+      "name": "国投证券股份有限公司西安曲江池南路证券营业部",
+      "alias": "方新侠",
+      "source": "证券市场周刊（新浪转载）",
+      "url": "https://k.sina.cn/article_1667856794_6369799a027016u7k.html",
+      "sourceDate": null,
+      "style": "positive"
+    },
+    {
+      "name": "中国银河证券股份有限公司大连金马路证券营业部",
+      "alias": "陈小群",
+      "source": "每日经济新闻",
+      "url": "https://www.nbd.com.cn/articles/2025-08-19/4018200.html",
+      "sourceDate": "2025-08-19",
+      "style": "positive"
+    },
+    {
+      "name": "中国银河证券股份有限公司绍兴证券营业部",
+      "alias": "赵老哥",
+      "source": "新浪财经",
+      "url": "https://finance.sina.com.cn/roll/2026-01-16/doc-inhhpmss0515095.shtml",
+      "sourceDate": "2026-01-16",
+      "style": "positive"
+    }
+  ]
+}

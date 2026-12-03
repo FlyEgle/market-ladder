@@ -5,26 +5,32 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import fcntl
+import hashlib
 import json
 import logging
 import shutil
+import sqlite3
 import subprocess
 import time
 import webbrowser
 from contextlib import closing, suppress
 from pathlib import Path
+from queue import Empty, Queue
+from threading import Event, Thread
 from types import SimpleNamespace
 
 import requests
 
 from dashboard import EXCLUDED_STOCKS, preferred_tdx, read_excluded_codes
+from dragon import IndexQuote, IndexTape, RESONANCE, SectorTape, classify_auction
 from market_data import SHANGHAI, api_rows, bao_connection
 from notify import configuration, sending_enabled
-from observation import read_pool
-from sprite_alerts import AlertWorker
-from sprite_feeds import QuotesFeed, bao_history, connect_best, tdx_history, tencent_history
+from observation import WATCH_POOL_LIMIT, read_pool
+from sprite_alerts import AlertWorker, auction_card
+from sprite_feeds import QuotesFeed, bao_history, connect_best, restore_primary, tdx_history, tencent_history
 from sprite_signals import Snapshot, Tape, bar_segment, baseline, segment, signal, slow_signal
-from sprite_store import LIVE_SLOTS, dates_before, history, open_store, recent_events, references, write_bars, write_event, write_tick
+from sprite_store import (LIVE_SLOTS, dates_before, delivery_status, history, open_store, queue_alerts,
+                          read_auction, recent_events, references, write_bars, write_event, write_index, write_tick)
 from workbench import make_server
 
 HERE = Path(__file__).resolve().parent
@@ -37,19 +43,26 @@ def load_pool(db, day):
     pool = read_pool(db, read_excluded_codes(EXCLUDED_STOCKS), target=day.isoformat())
     if not pool or not pool["stocks"]:
         raise RuntimeError(f"{day} 没有可监控的观察池")
-    if len(pool["stocks"]) > 40 or len({row["symbol"] for row in pool["stocks"]}) != len(pool["stocks"]):
-        raise RuntimeError("观察池证券代码重复或超过 40 只")
+    if len(pool["stocks"]) > WATCH_POOL_LIMIT or len({row["symbol"] for row in pool["stocks"]}) != len(pool["stocks"]):
+        raise RuntimeError(f"观察池证券代码重复或超过 {WATCH_POOL_LIMIT} 只")
     return pool
 
 
-def archive_tencent(db, symbols, *, closed_through):
+def pool_revision(pool):
+    return hashlib.sha256(json.dumps(pool, ensure_ascii=False, sort_keys=True).encode()).digest() if pool else None
+
+
+def archive_tencent(db, symbols, *, closed_through, stopped=None):
+    written = 0
     with requests.Session() as http:
         http.headers.update({"Referer": "https://gu.qq.com/", "User-Agent": "Mozilla/5.0"})
         for symbol in symbols:
+            if stopped and stopped.is_set():
+                break
             try:
                 rows = [(day, bar) for day, bar in tencent_history(http, symbol) if day <= closed_through]
                 with db:
-                    write_bars(db, symbol, 1, rows)
+                    written += write_bars(db, symbol, 1, rows)
             except requests.HTTPError as error:
                 code = error.response.status_code if error.response is not None else None
                 LOG.warning("%s 腾讯分钟请求失败（%s）", symbol, code)
@@ -58,6 +71,7 @@ def archive_tencent(db, symbols, *, closed_through):
             except (requests.RequestException, ValueError, KeyError, TypeError) as error:
                 LOG.warning("%s 腾讯分钟数据无效（%s）", symbol, type(error).__name__)
             time.sleep(.25)
+    return written
 
 
 def archive_calendar(db, bs, start, end):
@@ -67,19 +81,22 @@ def archive_calendar(db, bs, start, end):
         db.executemany("INSERT OR IGNORE INTO sprite_sessions VALUES(?)", ((day,) for day in dates))
 
 
-def prepare(db, args, symbols):
+def prepare(db, args, symbols, *, report=True, stopped=None):
     start = (args.day - dt.timedelta(days=165)).isoformat()
     last = (args.day - dt.timedelta(days=1)).isoformat()
+    written = 0
     if args.source != "tencent":
         client = connect_best(args.db.parent / "provider", preferred_tdx(args.tdx), history=True)
         if client:
             try:
                 for symbol in symbols:
+                    if stopped and stopped.is_set():
+                        return written
                     try:
                         rows = [(day, bar) for day, bar in tdx_history(client, symbol, 16 if args.replay_history else 6)
                                 if day <= last]
                         with db:
-                            write_bars(db, symbol, 1, rows)
+                            written += write_bars(db, symbol, 1, rows)
                     except Exception as error:
                         LOG.warning("%s 通达信分钟历史暂缺（%s）", symbol, type(error).__name__)
             finally:
@@ -87,15 +104,33 @@ def prepare(db, args, symbols):
                     client.close()
         else:
             LOG.warning("通达信未通过分钟数据校验")
-    archive_tencent(db, symbols, closed_through=last)
+    written += archive_tencent(db, symbols, closed_through=last, stopped=stopped)
+    if stopped and stopped.is_set():
+        return written
     try:
         archive_bao(db, args, symbols, start, last)
     except (RuntimeError, OSError) as error:
         LOG.warning("BaoStock 暂不可达，已保留采集结果：%s", error)
-    _, coverage = references(db, symbols, args.day.isoformat())
-    LOG.info("最近 20 个交易日内完整分钟覆盖 %s/%s 只，范围 %s–%s 日",
-             sum(count == 20 for count in coverage.values()), len(symbols), min(coverage.values(), default=0),
-             max(coverage.values(), default=0))
+    if report:
+        _, coverage = references(db, symbols, args.day.isoformat())
+        LOG.info("最近 20 个交易日内完整分钟覆盖 %s/%s 只，范围 %s–%s 日",
+                 sum(count == 20 for count in coverage.values()), len(symbols), min(coverage.values(), default=0),
+                 max(coverage.values(), default=0))
+    return written
+
+
+def warm_references(args, symbols, updates, stopped):
+    """Publish computed references only from this worker's own minute writes."""
+    with closing(open_store(args.db)) as local_db:
+        day = args.day.isoformat()
+        ref, coverage = references(local_db, symbols, day)
+        updates.put((ref, coverage))
+        pending = [symbol for symbol in symbols if not ref.get(symbol, ({}, {}))[0]]
+        if pending and not stopped.is_set():
+            LOG.info("自动预热 %s 只观察股", len(pending))
+            if prepare(local_db, args, pending, report=False, stopped=stopped) and not stopped.is_set():
+                ref, coverage = references(local_db, pending, day)
+                updates.put((ref, coverage))
 
 
 def archive_bao(db, args, symbols, start, last):
@@ -149,7 +184,18 @@ def current_view(db, pool, day, phase):
             snapshots[symbol] = Snapshot(symbol, stamp, price, amount, shares, upper, source)
     return {"phase": phase, "day": day, "poolSource": pool["sourceDate"], "issues": pool["issues"],
             "sectors": pool["sectors"], "rows": display_rows(stocks, snapshots, ref, coverage),
-            "events": display_events(recent_events(db, day), stocks)}
+            "events": display_events(recent_events(db, day), stocks), "auction":read_auction(db,day),
+            "delivery": delivery_status(db, day),
+            "index": archived_index(db,day)}
+
+
+def archived_index(db, day):
+    tape = IndexTape()
+    for stamp, source, price, amount, reference in db.execute(
+        "SELECT stamp,source,price,amount,reference FROM sprite_index WHERE day=? ORDER BY stamp", (day,)
+    ):
+        tape.ingest(IndexQuote(stamp,price,amount,reference,source))
+    return tape.state
 
 
 def display_events(events, stocks):
@@ -166,7 +212,11 @@ def display_rows(stocks, latest, ref, coverage, tape=None):
         rows.append({"code": stock["code"], "name": stock["name"], "symbol": symbol, "tags": stock["tags"],
                      "history": coverage.get(symbol, 0), "ready": bool(ref.get(symbol, ({}, {}))[0]),
                      "reference": anchor, "rolling": rolling, "multiple": multiple,
-                     "quote": ({"time": p.timestamp, "price": p.price, "vwap": p.vwap, "amount": p.amount,
+                     "speed": tape.speed(p,30) if tape and p else None, "role":stock.get("primaryRole"),
+                     "advance":stock.get("advance"), "swapSurvivor":stock.get("swapSurvivor"), "pinned":stock.get("pinned"),
+                     "lhb":stock.get("lhb"),
+                     "quote": ({"time": p.sample_time, "marketTime": p.timestamp, "price": p.price,
+                                "vwap": p.vwap, "amount": p.amount,
                                 "upper": p.upper, "source": p.source, "change": (p.price / anchor - 1) * 100}
                                if p else None)})
     return rows
@@ -191,40 +241,121 @@ def run(db, args, pool, *, view):
                     bs.logout()
         except (RuntimeError, OSError) as error:
             LOG.warning("本次未能更新交易日历，继续采集行情：%s", type(error).__name__)
-    ref, coverage = references(db, stocks, day)
+    ref, coverage = {}, {}
     events = recent_events(db, day)
     cooldowns = {}
     for symbol, kind, stamp in db.execute("SELECT symbol,kind,MAX(stamp) FROM sprite_events WHERE day=? GROUP BY symbol,kind", (day,)):
         cooldowns[(symbol, kind)] = stamp
     tape = Tape(pool["stocks"], ref, cooldowns.items())
-    client = None if args.source == "tencent" else connect_best(args.db.parent / "provider", preferred_tdx(args.tdx))
-    feed = QuotesFeed(pool["stocks"], client)
-    LOG.info("%s 观察池 %s 只；优先数据源 %s；%s", day, len(stocks), "通达信" if client else "腾讯",
+    sector_tape = SectorTape(pool["sectors"])
+    for event in reversed(events):
+        if event["kind"]==RESONANCE:
+            sector_tape.last[event["sector"]] = event["time"]
+        elif now.timestamp()-event["time"] <= 180:
+            sector_tape.ingest(event)
+    index_tape = IndexTape()
+    feed = QuotesFeed(pool["stocks"])
+    auction = read_auction(db, day)
+    auction_samples = {}
+    prepared = Queue()
+    reference_updates = Queue()
+    stop_setup = Event()
+    history_task = None
+    probe = None
+    next_probe = 0
+    probe_delay = 30
+    afternoon_probe = False
+    revision = pool_revision(pool)
+    def prepare_history():
+        try:
+            warm_references(args, stocks, reference_updates, stop_setup)
+        except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
+            LOG.warning("分钟基准预热暂不可用：%s", type(error).__name__)
+
+    def probe_primary(current=None):
+        client = None
+        try:
+            client = restore_primary(args.db.parent / "provider", preferred_tdx(args.tdx), current)
+        except (OSError, RuntimeError, ValueError) as error:
+            LOG.warning("通达信测速失败：%s", type(error).__name__)
+        finally:
+            if stop_setup.is_set() and client:
+                with suppress(Exception):
+                    client.close()
+            else:
+                prepared.put(client)
+
+    LOG.info("%s 观察池 %s 只；%s；%s", day, len(stocks), "通达信优先" if args.source!="tencent" else "腾讯",
              "发送飞书" if channel()[0] else "仅生成飞书预览")
     latest = {}
     max_wait = time.monotonic() + args.seconds if args.seconds else float("inf")
     next_log = 0
-    next_reference_check = time.monotonic() + 30
-    reference_version = db.execute("PRAGMA data_version").fetchone()[0]
+    next_pool_check = time.monotonic() + 15
     stats = {"polls": 0, "ticks": 0, "maxCoverage": 0, "fullPolls": 0, "emptyPolls": 0, "sources": {}}
     status = {"day": day, "poolSource": pool["sourceDate"], "issues": pool["issues"], "sectors": pool["sectors"]}
-    worker = AlertWorker(args.db, day, pool["stocks"], pool["sectors"], channel=channel)
+    worker = AlertWorker(args.db, day, pool["stocks"], channel=channel)
     try:
         while time.monotonic() < max_wait:
             started = time.monotonic()
-            if started >= next_reference_check:
-                version = db.execute("PRAGMA data_version").fetchone()[0]
-                if version != reference_version:
-                    ref, coverage = references(db, stocks, day)
-                    tape.references = ref
-                    reference_version = version
-                next_reference_check = started + 30
+            if not args.seconds and started >= next_pool_check:
+                try:
+                    current_pool = load_pool(db, args.day)
+                except RuntimeError:
+                    current_pool = None
+                if pool_revision(current_pool) != revision:
+                    LOG.info("检测到观察池更新，重新订阅")
+                    return False
+                next_pool_check = started + 15
+            while not reference_updates.empty():
+                new_ref, new_coverage = reference_updates.get_nowait()
+                ref, coverage = {**ref, **new_ref}, {**coverage, **new_coverage}
+                tape.references = ref
             now = dt.datetime.now(SHANGHAI)
             wall = now.time()
             if wall >= dt.time(15, 5):
                 if not args.seconds:
                     archive_tencent(db, stocks, closed_through=day)
                 break
+            try:
+                client = prepared.get_nowait()
+            except Empty:
+                pass
+            else:
+                probe = None
+                if client is not None:
+                    feed.tdx = client
+                    feed.tdx_errors = 0
+                    probe_delay = 30
+                next_probe = started + probe_delay
+                probe_delay = min(300, probe_delay * 2)
+            before_open = dt.time(9, 20) <= wall < dt.time(9, 30)
+            before_afternoon = dt.time(12, 58) <= wall < dt.time(13)
+            if before_afternoon and not afternoon_probe and probe is None and args.source != "tencent":
+                afternoon_probe = True
+                current, feed.tdx = feed.tdx, None
+                probe = Thread(target=probe_primary, args=(current,), daemon=True, name="午盘通达信探活")
+                probe.start()
+            can_warm = wall < dt.time(9, 23) or wall >= dt.time(9, 30)
+            if (args.source != "tencent" and feed.tdx is None and probe is None and started >= next_probe
+                    and (before_open or before_afternoon or segment(now.timestamp()))
+                    and (before_afternoon or history_task is None or not history_task.is_alive())):
+                probe = Thread(target=probe_primary, daemon=True, name="通达信测速")
+                probe.start()
+            if history_task is None and can_warm:
+                history_task = Thread(target=prepare_history, daemon=True, name="分钟基准预热")
+                history_task.start()
+            if auction is None and dt.time(9,25,10)<=wall<dt.time(9,30):
+                captured = classify_auction(pool["stocks"],feed.auction(),args.day.strftime("%Y%m%d"))
+                auction_samples.update((row["symbol"],row) for row in captured)
+                if len(auction_samples)==len(stocks) or (wall>=dt.time(9,25,25) and auction_samples) or wall>=dt.time(9,29,48):
+                    auction={"day":day,"captured":now.isoformat(timespec="seconds"),"expected":len(stocks),
+                             "rows":sorted(auction_samples.values(),key=lambda row:(row["label"]=="观察",-abs(row["gap"]),row["code"]))}
+                    with db:
+                        saved = db.execute("INSERT OR IGNORE INTO sprite_auction VALUES(?,?)",
+                                           (day, json.dumps(auction, ensure_ascii=False)))
+                        if saved.rowcount:
+                            queue_alerts(db, day, [{"id": "auction:" + day, "card": auction_card(auction)}])
+                    worker.wake.set()
             points = feed.poll() if segment(now.timestamp()) else []
             new = []
             if segment(now.timestamp()):
@@ -233,9 +364,12 @@ def run(db, args, pool, *, view):
                 stats["fullPolls"] += len(points) == len(stocks)
                 stats["emptyPolls"] += not points
             with db:
+                if segment(now.timestamp()) and feed.index:
+                    write_index(db,day,feed.index)
+                    index_tape.ingest(feed.index)
                 for point in points:
                     prior = latest.get(point.symbol)
-                    if prior and (point.source, point.timestamp) == (prior.source, prior.timestamp):
+                    if prior and point.sample_time <= prior.sample_time:
                         continue
                     latest[point.symbol] = point
                     write_tick(db, day, point)
@@ -245,22 +379,42 @@ def run(db, args, pool, *, view):
                     if bar:
                         write_bars(db, point.symbol, 1, [(day, bar)])
                     for event in candidates:
+                        index = index_tape.state
+                        if index.get("resonant") and abs(index["time"]-event["time"])<=12:
+                            event["indexResonance"]=True
                         if write_event(db, day, event):
                             new.append(event)
+                            for pulse in sector_tape.ingest(event):
+                                if write_event(db,day,pulse):
+                                    new.append(pulse)
+                if new:
+                    queue_alerts(db, day, new)
             if new:
                 events = (list(reversed(new)) + events)[:100]
-                worker.input.put((time.monotonic(), new))
-            view[0] = {**status, "phase": "监控中" if segment(now.timestamp()) else "休市等待",
+                worker.wake.set()
+            if segment(now.timestamp()):
+                phase = "监控中" if points else "行情暂不可用"
+            else:
+                phase = "等待 09:25 竞价" if wall < dt.time(9, 30) else "休市等待"
+            view[0] = {**status, "phase":phase,
                        "updated": now.timestamp(), "latency": feed.round_trip, "fresh": len(points),
                        "priority": "通达信" if feed.tdx else "腾讯",
                        "rows": display_rows(stocks, latest, ref, coverage, tape),
-                       "events": display_events(events, stocks)}
+                       "events": display_events(events, stocks), "index":index_tape.state, "auction":auction,
+                       "delivery": delivery_status(db, day)}
             if time.monotonic() >= next_log and stats["polls"]:
                 LOG.info("快照 %s/%s，轮询 %s ms，累计新快照 %s", len(points), len(stocks), feed.round_trip, stats["ticks"])
                 next_log = time.monotonic() + 60
-            time.sleep(max(0, min(started + 3, max_wait) - time.monotonic()))
+            next_poll=min(started+3,max_wait)
+            if auction is None and wall<dt.time(9,25,10):
+                deadline=dt.datetime.combine(args.day,dt.time(9,25,10),SHANGHAI).timestamp()
+                next_poll=min(next_poll,time.monotonic()+max(0,deadline-time.time()))
+            time.sleep(max(0,next_poll-time.monotonic()))
     finally:
+        stop_setup.set()
         feed.close()
+        with suppress(Exception):
+            prepared.get_nowait().close()
         worker.close()
     LOG.info("盘中实测汇总 %s", json.dumps(stats, ensure_ascii=False))
     if args.output:
@@ -320,15 +474,31 @@ def replay(db, args, pool):
     tape = Tape(pool["stocks"], ref)
     ticks = db.execute("""SELECT symbol,stamp,price,amount,shares,upper,source FROM sprite_ticks
                          WHERE day=? ORDER BY stamp,symbol""", (args.day.isoformat(),))
+    index_tape = IndexTape()
+    sector_tape = SectorTape(pool["sectors"])
+    index_rows = db.execute("SELECT stamp,price,amount,reference,source FROM sprite_index WHERE day=? ORDER BY stamp",
+                            (args.day.isoformat(),)).fetchall()
+    index_ticks = iter(index_rows)
+    index_row = next(index_ticks, None)
     count = 0
     hits = []
     for row in ticks:
         if row[0] not in tape.stocks:
             continue
+        while index_row is not None and index_row[0] <= row[1]:
+            index_tape.ingest(IndexQuote(*index_row))
+            index_row = next(index_ticks, None)
         count += 1
         _, events = tape.ingest(Snapshot(*row))
-        hits.extend(events)
-    report["snapshot"] = {"ticks": count, "events": hits, "withMinuteBaseline": sum(bool(item[0]) for item in ref.values())}
+        for event in events:
+            current_index = index_tape.state
+            if current_index.get("resonant") and event["time"] - current_index["time"] <= 12:
+                event["indexResonance"] = True
+            hits.append(event)
+            hits.extend(sector_tape.ingest(event))
+    report["snapshot"] = {"ticks": count, "indexTicks":len(index_rows), "events": hits,
+                          "withMinuteBaseline": sum(bool(item[0]) for item in ref.values())}
+    report["auction"] = read_auction(db, args.day.isoformat())
     report["limitations"] = ["历史回放使用当前观察池成分，存在选样偏差",
                              "样本覆盖率以行情完整的个股交易日统计",
                              "1 分钟回放验证慢轨，腾讯分时的区间高低价由相邻采样近似",
@@ -345,14 +515,7 @@ def start_monitor(db, args, pool, view):
     binary = shutil.which("caffeinate")
     awake = subprocess.Popen([binary, "-i"]) if binary else None
     try:
-        symbols = [row["symbol"] for row in pool["stocks"]]
-        reference, _ = references(db, symbols, args.day.isoformat())
-        pending = [symbol for symbol in symbols if not reference.get(symbol, ({}, {}))[0]]
-        if pending:
-            view[0] = {**view[0], "phase": "正在预热分钟历史"}
-            LOG.info("自动预热 %s 只观察股", len(pending))
-            prepare(db, args, pending)
-        run(db, args, pool, view=view)
+        return run(db, args, pool, view=view)
     finally:
         if awake is not None:
             if awake.poll() is None:
@@ -363,29 +526,41 @@ def start_monitor(db, args, pool, view):
 def supervise(db, args, view, pinned_day):
     finished = None
     snapshot_key = None
+    retry_day = None
+    retry_at = 0
+    retry_delay = 5
     while True:
         now = dt.datetime.now(SHANGHAI)
         active_day = pinned_day or now.date()
+        if retry_day != active_day:
+            retry_day, retry_at, retry_delay = active_day, 0, 5
+        if time.monotonic() < retry_at:
+            time.sleep(3)
+            continue
         try:
-            pool = load_pool(db, active_day)
-        except RuntimeError:
-            pool = None
-        key = (active_day, pool["sourceDate"] if pool else None)
-        if snapshot_key != key:
-            phase = "等待监控时段" if pool else "等待今日观察池"
-            if args.command == "serve":
-                phase = "离线回看" if pool else phase
-            view[0] = current_view(db, pool, active_day.isoformat(), phase)
-            snapshot_key = key
-        if (args.command == "run" and pool and active_day == now.date() and finished != active_day
-                and dt.time(9,20) <= now.time() < dt.time(15,5)):
             try:
-                start_monitor(db, SimpleNamespace(**{**vars(args), "day": active_day}), pool, view)
+                pool = load_pool(db, active_day)
+            except RuntimeError:
+                pool = None
+            key = (active_day, pool_revision(pool))
+            if snapshot_key != key:
+                phase = "等待监控时段" if pool else "等待今日观察池"
+                if args.command == "serve" or active_day != now.date() or now.time() >= dt.time(15, 5):
+                    phase = "离线回看" if pool else phase
+                view[0] = current_view(db, pool, active_day.isoformat(), phase)
+                snapshot_key = key
+            if (args.command == "run" and pool and active_day == now.date() and finished != active_day
+                    and dt.time(9,20) <= now.time() < dt.time(15,5)):
+                if start_monitor(db, SimpleNamespace(**{**vars(args), "day": active_day}), pool, view) is False:
+                    snapshot_key = None
+                    continue
                 view[0] = {**view[0], "phase": "已结束监控", "fresh": 0}
-            except (RuntimeError, OSError, ValueError) as error:
-                view[0] = {**view[0], "phase": "监控启动失败", "fresh": 0}
-                LOG.warning("工作台保持可用，监控暂未启动：%s", type(error).__name__)
-            finished = active_day
+                finished = active_day
+        except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
+            retry_at = time.monotonic() + retry_delay
+            LOG.warning("监控暂不可用，%s 秒后重试：%s", retry_delay, type(error).__name__)
+            view[0] = {**view[0], "phase": "监控等待重试", "fresh": 0}
+            retry_delay = min(60, retry_delay * 2)
         time.sleep(3)
 
 
@@ -402,10 +577,13 @@ def main():
     parser.add_argument("--port", default=8766, type=int, help="本机监控页端口，0 表示禁用")
     parser.add_argument("--open", action="store_true", help="启动后打开工作台")
     parser.add_argument("--send", action="store_true", help="读取本地配置并实际发送飞书卡片")
+    parser.add_argument("--catalyst-shadow", action="store_true", help="serve 模式仅运行盘前影子池和本地页面")
     parser.add_argument("--output", type=Path, help="保存实测、回放或卡片结果")
     args = parser.parse_args()
     pinned_day = args.day
     args.day = pinned_day or dt.datetime.now(SHANGHAI).date()
+    if args.catalyst_shadow and (args.command != "serve" or not args.port or pinned_day is not None or args.seconds):
+        parser.error("--catalyst-shadow 需要未固定日期的 serve 模式及本地端口")
     if args.send and args.command != "run":
         parser.error("--send 只用于 run")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
@@ -431,7 +609,8 @@ def main():
             else:
                 print(data)
         else:
-            with args.db.with_suffix(".sprite.lock").open("a") as lock:
+            launch_lock = ".catalyst-view.lock" if args.catalyst_shadow else ".sprite.lock"
+            with args.db.with_suffix(launch_lock).open("a") as lock:
                 try:
                     fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 except BlockingIOError:
@@ -441,7 +620,8 @@ def main():
                            and today.time() < dt.time(15, 5))
                 phase = "正在准备行情" if can_run else "离线回看" if pool else "等待今日观察池"
                 view = [current_view(db, pool, args.day.isoformat(), phase)]
-                server = make_server(args.port, view, args.db) if args.port else None
+                server = make_server(args.port, view, args.db, auto_refresh=args.command == "run",
+                                     auto_catalyst=(args.command == "run" and pinned_day is None) or args.catalyst_shadow) if args.port else None
                 if server:
                     url = f"http://127.0.0.1:{args.port}/"
                     LOG.info("统一工作台 %s", url)
@@ -458,9 +638,14 @@ def main():
                     LOG.info("工作台已停止")
                 finally:
                     if server:
+                        server.stop_schedule.set()
                         server.shutdown()
                         server.server_close()
+                        if hasattr(server, "catalyst_scheduler"):
+                            server.catalyst_scheduler.join(timeout=3)
                         server.chart_executor.shutdown(wait=False, cancel_futures=True)
+                        server.details_executor.shutdown(wait=False, cancel_futures=True)
+                        server.demand_executor.shutdown(wait=False, cancel_futures=True)
 
 
 if __name__ == "__main__":

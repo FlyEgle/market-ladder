@@ -6,13 +6,18 @@ import datetime as dt
 import json
 import logging
 from contextlib import suppress
+from math import log2
 from statistics import median
 
-from market_data import SHANGHAI, api_rows, bao_connection, connect_tdx, day_history, decimal, get_profit, growth_board, limit_price, market_board, price_tick, risky_name
+from market_data import SHANGHAI, api_rows, bao_connection, connect_tdx, day_history, decimal, growth_board, limit_price, market_board, price_tick, risky_name
+from research import risks
 
 LOG = logging.getLogger("observation")
-QUOTE_FIELDS = ("close", "previous", "high", "upper", "amount", "lots", "turnover", "activity", "bid", "bidLots")
+QUOTE_FIELDS = ("stamp", "open", "high", "low", "close", "previous", "upper", "amount", "lots", "turnover", "activity", "bid", "bidLots", "floatCap", "lower")
 MIN_AMOUNT = 50_000_000
+WATCH_POOL_LIMIT = 46
+MANUAL_SECTOR = "focus:手动自选"
+MANUAL_ROLE = "手动自选"
 
 
 def archive_quotes(regular):
@@ -57,24 +62,33 @@ def rank_sectors(membership, stocks, quotes):
         yield from ranked[:limit]
 
 
+ROLES = ("前排连板", "主线容量核心", "龙虎榜资金", "主线弹性跟踪")
+
+
 def strong_quote(symbol, row):
-    close, high, upper, previous, amount = (decimal(row.get(key)) for key in ("close", "high", "upper", "previous", "amount"))
+    close, high, upper, previous = (decimal(row.get(key)) for key in ("close", "high", "upper", "previous"))
     turn = decimal(row.get("turnover"))
-    if (None in (close, high, upper, previous) or not 0 < previous < close <= high < upper
-            or upper != limit_price(previous, symbol) or (high - close) * 100 >= close * 3
-            or turn is None or turn < 3 or (close - previous) * 100 < previous * (6 if growth_board(symbol) else 4)):
+    if (None in (close, high, upper, previous) or not 0 < previous < close <= high <= upper
+            or (high == upper and close != upper) or upper != limit_price(previous, symbol)
+            or (high - close) * 100 >= close * 3 or turn is None or turn < 3
+            or (close - previous) * 100 < previous * (7 if growth_board(symbol) else 5)):
         return None
     ratio = decimal(row.get("activity"))
     return float((close / previous - 1) * 100), float(ratio) if ratio is not None and ratio > 0 else None
 
 
+def seat_bonus(row):
+    entry = row.get("lhb") or {}
+    signals = entry.get("signals")
+    if signals is None:
+        return 2.5 if (decimal(entry.get("institutionNet")) or 0) > 30_000_000 else 0
+    return 2.5 if any(signal.get("style") == "positive" for signal in signals) else 0
+
+
 def strong_score(row, sector):
-    # Compare returns in percentage points. A log transform keeps an extreme
-    # volume ratio from dominating the price-strength ranking.
-    from math import log2
-    relative = row["change"] - sector["median"]
-    activity = row["activity"]
-    return .65 * relative + .35 * 4 * log2(max(activity, .01))
+    relative = row["change"] - (sector.get("median") or 0)
+    return (.65 * relative + 1.4 * log2(1 + (row.get("activity") or 0))
+            + .12 * min(row.get("turnover") or 0, 30) + seat_bonus(row))
 
 
 def trading_dates(bs, day):
@@ -113,11 +127,14 @@ def minute_seals(client, stock, stamp):
     slots = [f"{minute // 60:02d}:{minute % 60:02d}" for start,end in ((571,690),(781,900))
              for minute in range(start,end + 1)]
     upper = decimal(stock["upper"])
-    if not all(slot in bars and None not in bars[slot] for slot in slots) or bars["15:00"][0] != upper:
+    if upper is None:
+        return None
+    valid = [(slot, (close, low)) for slot in slots if (pair := bars.get(slot))
+             and (close := pair[0]) is not None and (low := pair[1]) is not None and 0 < low <= close <= upper]
+    if len(valid) < 230 or valid[-1][0] != "15:00" or valid[-1][1][0] != upper:
         return None
     first, opens, sealed = None, 0, False
-    for slot in slots:
-        close, low = bars[slot]
+    for slot, (close, low) in valid:
         if sealed and low < upper:
             opens += 1
         sealed = close == upper
@@ -158,181 +175,271 @@ def fill_seals(stocks, ranks, stamp, provider, preferred):
     return filled, len(incomplete) - filled
 
 
-def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=False, preferred=None,
-                  exclude_loss=False, exclude_star=False):
+def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=False, preferred=None):
     stamp = session["date"]
     day = dt.date.fromisoformat(stamp)
-    def pool_market(symbol):
-        return not exclude_star or market_board(symbol) != "科创板"
-
-    stocks = {row["symbol"]: dict(row) for row in session["stocks"]
-              if row["code"] not in excluded_codes and pool_market(row["symbol"])
-              and (not exclude_loss or (row.get("profit") is not None and row["profit"] >= 0))}
+    blocked = {symbol for symbol, info in session.get("risk", {}).items() if info["excluded"]}
+    banned = lambda symbol: symbol in blocked or symbol[2:] in excluded_codes
+    stocks = {row["symbol"]: dict(row) for row in session["stocks"] if not banned(row["symbol"])}
     issues = [item["label"] for item in session["issues"]]
     if imported and len(quotes) < session["coverage"]["quotes"] - session["coverage"].get("risky", 0):
-        issues.append(f"历史有效收盘快照 {len(quotes):,} 只，部分强势跟踪候选可能缺漏")
-    path = provider / f"bao-master-{day}.json"
-    universe = set(stocks)
-    if path.exists():
-        for record in json.loads(path.read_text(encoding="utf-8")):
-            symbol = record["code"].replace(".", "")
-            name = quotes.get(symbol, {}).get("name") or record["code_name"]
-            if (market_board(symbol) and pool_market(symbol) and symbol[2:] not in excluded_codes and record["type"] == "1" and
-                record["status"] == "1" and record["ipoDate"] and record["ipoDate"] <= stamp and not record["outDate"]
-                and not risky_name(name)):
-                universe.add(symbol)
-    else:
-        universe.update(symbol for symbol in quotes if symbol[2:] not in excluded_codes and pool_market(symbol))
-        issues.append("缺少选股日股票主档，板块占比按已归档范围估算")
-    membership = [{**group, "full": group.get("full", True), "symbols": sorted(set(group["symbols"]) & universe)}
-                  for group in session["membership"] if group["kind"] == "concept"]
+        issues.append(f"有效收盘快照 {len(quotes):,} 只，观察池可能存在漏选")
+    membership = [{**group, "full": group.get("full", group["kind"] == "concept"),
+                   "symbols": [symbol for symbol in group["symbols"] if not banned(symbol)]}
+                  for group in session["membership"]]
+    quotes = {symbol: row for symbol, row in quotes.items() if not banned(symbol) and not risky_name(row.get("name"))}
+    ranks = list(rank_sectors(membership, stocks, quotes))
+    if len(ranks) < 5:
+        issues.append("满足中位涨幅 >0.5% 与有效覆盖条件的主线不足五个")
+    rank_map = {f'{item["kind"]}:{item["name"]}':item for item in ranks}
+    by_symbol = {}
+    for key, sector in rank_map.items():
+        for symbol in sector["symbols"]:
+            by_symbol.setdefault(symbol, []).append(key)
+    top100 = {row["symbol"] for row in session.get("capacity", [])}
+    seats = session.get("lhb", {})
+    for row in stocks.values():
+        row["lhb"] = seats.get(row["code"], row.get("lhb"))
     bs = bao_connection()
     try:
         past, target = trading_dates(bs, day)
-        try:
-            industries = full_industries(provider, day, bs)
-        except RuntimeError:
-            industries = None
-        if industries:
-            members = {}
-            for symbol in sorted(universe):
-                if name := industries.get(symbol):
-                    members.setdefault(name, []).append(symbol)
-            membership.extend({"kind": "industry", "name": name, "symbols": symbols, "full": True}
-                              for name, symbols in members.items())
-        else:
-            issues.append("缺少选股日的完整行业成分")
-
-        ranks = list(rank_sectors(membership, stocks, quotes))
-        if len(ranks) < 5:
-            issues.append("满足中位涨幅 >0.5% 和快照覆盖条件的板块不足五个")
-        filled, missing = fill_seals(stocks, ranks, stamp, provider, preferred)
-        candidates = {symbol: key for symbol in (universe & quotes.keys()) - stocks.keys()
-                      if (key := strong_quote(symbol, quotes[symbol])) is not None}
-        evaluated = {}
-        selected = {}
-        sectors = []
-        unavailable = set()
-
-        def reconnect():
-            nonlocal bs
-            with suppress(Exception):
-                bs.logout()
-            bs = bao_connection()
-
-        def qualify(symbol):
-            if symbol in evaluated:
-                return evaluated[symbol]
-            try:
-                info = verify_strong(db, bs, symbol, quotes[symbol], day, past, reconnect, exclude_loss=exclude_loss)
-            except (RuntimeError, OSError) as error:
-                LOG.warning("%s 强势股复核失败：%s", symbol, error)
-                unavailable.add(symbol)
-                with suppress(RuntimeError, OSError):
-                    reconnect()
-                info = None
-            evaluated[symbol] = info
-            return info
-
-        for rank in ranks:
-            key = f'{rank["kind"]}:{rank["name"]}'
-            hits = [stocks[symbol] for symbol in rank["symbols"] if symbol in stocks]
-            leads = sorted(hits, key=lambda row: (-row["streak"], row["firstSeal"] or "99", -row["amount"], row["symbol"]))[:2]
-            lead_symbols = {row["symbol"] for row in leads}
-            core = sorted((row for row in hits if row["symbol"] not in lead_symbols and
-                           row.get("openTimes") is not None and row["openTimes"] <= 1),
-                          key=lambda row: (-row["amount"], row["symbol"]))[:2]
-            eligible = [row for symbol in sorted(set(rank["symbols"]) & candidates.keys())
-                        if (row := qualify(symbol)) is not None]
-            strong = sorted(eligible, key=lambda row: (-strong_score(row, rank), -row["change"], row["symbol"]))[:4]
-
-            codes = []
-            for role, rows in (("前排龙头", leads), ("容量核心", core), ("强势跟踪", strong)):
-                for row in rows:
-                    symbol = row["symbol"]
-                    stock = selected.setdefault(symbol, {field: row[field] for field in
-                        ("symbol", "code", "name", "market", "close", "upper", "change", "amount", "profit", "report", "published")})
-                    stock.update({field: row[field] for field in
-                                  ("streak", "firstSeal", "openTimes", "minuteSealEstimate", "medianAmount20", "wickPct",
-                                   "turnover", "activity", "sealAmount", "industry") if field in row})
-                    stock["isST"] = False
-                    tag = {"sector": key, "role": role}
-                    if role == "强势跟踪":
-                        tag["score"] = round(strong_score(row, rank), 4)
-                    stock.setdefault("tags", []).append(tag)
-                    codes.append(symbol)
-            sectors.append({field: rank[field] for field in ("kind", "name", "count", "effective", "ratio", "height", "score", "average", "median", "sample")}
-                           | {"key": key, "size": len(rank["symbols"]), "codes": codes})
-
-        if unavailable:
-            issues.append(f"{len(unavailable)} 只候选的行情或财报未能复核")
+        seal_ranks = ranks + [{"symbols":list(stocks)}]
+        filled, missing = fill_seals(stocks, seal_ranks, stamp, provider, preferred)
         if filled:
-            issues.append(f"{filled} 只涨停股以通达信 1 分钟线估算首封或炸板，分钟内事件可能漏计")
+            issues.append(f"{filled} 只涨停股封板信息来自分钟估算")
         if missing:
-            issues.append(f"{missing} 只涨停股首封或炸板待核验，炸板字段空缺的个股不入选容量核心")
-        payload = {"version": 2, "sourceDate": stamp, "targetDate": target, "issues": issues,
-                   "filters": {"excludeLoss": exclude_loss, "excludeStar": exclude_star},
-                   "sectors": sectors, "stocks": list(selected.values())}
-        with db:
-            db.execute("INSERT OR REPLACE INTO observation_pool VALUES (?, ?, ?)",
-                       (stamp, target, json.dumps(payload, ensure_ascii=False, separators=(",", ":"))))
-        LOG.info("观察池 %s → %s：%s 个板块，%s 只去重股票，%s 项覆盖提示",
-                 stamp, target, len(sectors), len(selected), len(issues))
+            issues.append(f"{missing} 只涨停股封板信息待核验")
+        def front_key(row):
+            swapped = not row.get("onePrice") and row.get("openTimes") is not None
+            leading = row["streak"] >= 3 or (row["streak"] == 2 and swapped)
+            theme_first = row["streak"] == 1 and swapped and row["symbol"] in by_symbol
+            tier = 0 if leading else 1 if theme_first else 2
+            return tier, -row["streak"], -seat_bonus(row), row.get("firstSeal") or "99", -row["amount"], row["symbol"]
+
+        front = sorted((row for row in stocks.values() if row.get("openTimes") is None or row["openTimes"] <= 5), key=front_key)
+        bonuses = {symbol: seat_bonus({"lhb": entry}) for symbol in quotes if (entry := seats.get(symbol[2:]))}
+        market_shortlist = top100 | by_symbol.keys() | {symbol for symbol, bonus in bonuses.items() if bonus}
+        candidates = [(symbol, signal) for symbol in market_shortlist if symbol in quotes
+                      and (signal := strong_quote(symbol, quotes[symbol])) is not None]
+        candidates.sort(key=lambda item: (-item[1][0] - bonuses.get(item[0], 0),
+                                          -float(decimal(quotes[item[0]].get("turnover")) or 0), item[0]))
+        eligible = []
+        rejected = 0
+        for symbol, _ in candidates:
+            if symbol in stocks and (stocks[symbol].get("openTimes") or 0) <= 5:
+                row = dict(stocks[symbol])
+                row["activity"] = float(decimal(quotes[symbol].get("activity")) or 0)
+            elif symbol in stocks:
+                continue
+            else:
+                try:
+                    row = verify_strong(bs, symbol, quotes[symbol], day, past, provisional=session.get("provisional", False))
+                except (RuntimeError, OSError) as error:
+                    rejected += 1
+                    LOG.warning("%s 容量复核暂缺：%s", symbol, type(error).__name__)
+                    try:
+                        with suppress(Exception):
+                            bs.logout()
+                        bs = bao_connection()
+                    except (RuntimeError, OSError) as reconnect_error:
+                        raise RuntimeError("观察池容量候选的 BaoStock 连接待恢复") from reconnect_error
+                    continue
+            if row:
+                row["lhb"] = seats.get(row["code"], row.get("lhb"))
+                row["top100"] = symbol in top100
+                row["floatCap"] = float(cap) if (cap := decimal(quotes[symbol].get("floatCap"))) is not None else row.get("floatCap")
+                row["score"] = round(max(strong_score(row, rank_map[key]) for key in by_symbol[symbol]),4) if symbol in by_symbol else round(strong_score(row, {}),4)
+                eligible.append(row)
+        if rejected:
+            issues.append(f"{rejected} 只容量候选的日线或风险状态待核验")
+        strength = sorted(eligible, key=lambda row: (-row["score"], -row["change"], -row["amount"], row["symbol"]))
+        selected = {}
+
+        def add(role, rows, limit):
+            count = 0
+            for row in rows:
+                if row["symbol"] in selected:
+                    continue
+                symbol = row["symbol"]
+                seat = seats.get(row["code"], row.get("lhb"))
+                keys = by_symbol.get(symbol) or ["focus:市场容量与连板"]
+                tags = [{"sector": key, "role": role} for key in keys]
+                item = {**row, "primaryRole":role, "tags":tags, "isST":False, "lhb":seat,
+                        "top100":symbol in top100}
+                if row.get("streak"):
+                    item["advance"] = f'{row["streak"]}进{row["streak"]+1}'
+                    item["swapSurvivor"] = (row["streak"] in (1, 2) and not row.get("onePrice")
+                                            and row.get("openTimes") is not None and row["openTimes"] <= 5)
+                selected[symbol] = item
+                count += 1
+                if count >= limit:
+                    break
+
+        add(ROLES[0], front, 12)
+        funded = {row["symbol"]:row for row in [*front,*strength] if seat_bonus(row)}
+        add(ROLES[2], sorted(funded.values(), key=lambda row: (-(row.get("score") or row["change"]),
+                                                              -row["amount"],row["symbol"])), 8)
+        add(ROLES[1], [row for row in strength if row["top100"] or row["symbol"] in by_symbol], 12)
+        add(ROLES[3], sorted((row for row in strength if row["symbol"] in by_symbol),
+                             key=lambda row: (not growth_board(row["symbol"]), -row["score"], row["symbol"])), 8)
+        known_risks = session.get("risk", {})
+        unchecked = [row for symbol, row in selected.items() if not known_risks.get(symbol, {}).get("checked")]
+        extra_risks = risks(db, day, unchecked) if unchecked else {}
+        for symbol, evidence in extra_risks.items():
+            if evidence["excluded"]:
+                del selected[symbol]
+        if unchecked:
+            missing_risk = sum(not evidence["checked"] for evidence in extra_risks.values())
+            confirmed_risk = sum(evidence["excluded"] for evidence in extra_risks.values())
+            if missing_risk:
+                issues.append(f"{missing_risk} 只入池候选的扫雷数据暂缺")
+            if confirmed_risk:
+                issues.append(f"追加扫雷排除 {confirmed_risk} 只候选")
+        ordered = sorted(selected.values(), key=lambda row: ROLES.index(row["primaryRole"]))
+        codes = {}
+        for symbol,row in selected.items():
+            for tag in row["tags"]:
+                codes.setdefault(tag["sector"], []).append(symbol)
+        sectors = [{field: rank[field] for field in ("kind","name","count","effective","ratio","height","score","average","median","sample")}
+                   | {"key":key, "size":len(rank["symbols"]), "codes":codes.get(key, [])}
+                   for key,rank in rank_map.items() if key in codes]
+        if extra := codes.get("focus:市场容量与连板"):
+            sectors.append({"key":"focus:市场容量与连板","kind":"focus","name":"市场容量与连板",
+                            "count":sum(symbol in stocks for symbol in extra),"codes":extra})
+        payload = {"version":3, "sourceDate":stamp, "targetDate":target, "issues":issues,
+                   "roles":list(ROLES), "sectors":sectors, "stocks":ordered}
+        if filled:
+            for row in session["stocks"]:
+                estimate = stocks.get(row["symbol"], {})
+                if estimate.get("minuteSealEstimate"):
+                    row.update({key: estimate[key] for key in ("firstSeal", "openTimes", "minuteSealEstimate")})
         return payload
     finally:
         with suppress(Exception):
             bs.logout()
 
 
-def verify_strong(db, bs, symbol, quote, day, dates, reconnect, *, exclude_loss=False):
-    history = day_history(bs, symbol, dt.date.fromisoformat(dates[0]), day)
+def verify_strong(bs, symbol, quote, day, dates, *, provisional=False):
+    end = dt.date.fromisoformat(dates[-2]) if provisional else day
+    history = day_history(bs, symbol, dt.date.fromisoformat(dates[0]), end)
     final = history.get(dates[-1])
+    if not final:
+        stamp = str(quote.get("stamp", ""))
+        if stamp.startswith(day.strftime("%Y%m%d")) and len(stamp) == 14 and stamp[8:] >= "150000":
+            final = {"isST": "1" if risky_name(quote.get("name")) else "0", "tradestatus": "1",
+                     "preclose": quote.get("previous"), "close": quote.get("close"), "high": quote.get("high"),
+                     "turn": quote.get("turnover"), "amount": quote.get("amount")}
+            history[dates[-1]] = final
     if not final or final.get("isST") not in ("0", "1"):
         raise RuntimeError("当日日线或 ST 字段暂缺")
     if final["isST"] == "1" or final.get("tradestatus") != "1":
         return None
-    amounts = [decimal(history.get(date, {}).get("amount")) for date in dates]
-    if any(amount is None or amount < 0 for amount in amounts) or median(amounts) < MIN_AMOUNT:
+    amounts = [amount for key, row in history.items() if key in dates
+               and (amount := decimal(row.get("amount"))) is not None and amount >= 0]
+    typical = median(amounts) if len(amounts) >= 12 else None
+    if not typical or typical < MIN_AMOUNT:
         return None
-    close, high, previous = (price_tick(decimal(final.get(key))) for key in ("close", "high", "preclose"))
-    upper = decimal(quote["upper"])
-    turn = decimal(final.get("turn"))
-    signal = strong_quote(symbol, {**quote, "high": high, "previous": previous, "turnover": turn})
-    if (None in (close, high, previous) or previous <= 0 or close != decimal(quote["close"]) or upper != limit_price(previous, symbol)
-            or signal is None):
+    close, high, previous = (price_tick(decimal(final.get(key))) for key in ("close","high","preclose"))
+    turnover, daily_amount = decimal(final.get("turn")), decimal(final.get("amount"))
+    values = strong_quote(symbol, {**quote,"high":high,"previous":previous,"turnover":turnover})
+    if values is None or not daily_amount or close != decimal(quote["close"]):
         return None
-
-    report = db.execute("SELECT payload FROM fundamentals WHERE day=? AND symbol=?", (dates[-1], symbol)).fetchone()
-    report = json.loads(report[0]) if report and report[0] else {}
-    if exclude_loss and not report:
-        report = get_profit(bs, symbol, day, reconnect) or {}
-        if report:
-            with db:
-                db.execute("INSERT OR REPLACE INTO fundamentals VALUES (?, ?, ?)", (dates[-1], symbol, json.dumps(report)))
-    profit = decimal(report.get("netProfit"))
-    if exclude_loss and (profit is None or profit < 0):
-        return None
-    change, activity = signal
-    return {"symbol": symbol, "code": symbol[2:], "name": quote["name"], "market": market_board(symbol),
-            "close": float(close), "upper": float(upper), "change": change,
-            "amount": float(amounts[-1]), "profit": float(profit) if profit is not None else None,
-            "report": report.get("statDate"), "published": report.get("pubDate"), "turnover": float(turn),
-            "activity": activity if activity is not None else float(amounts[-1] / median(amounts)),
-            "medianAmount20": float(median(amounts)), "wickPct": float((high - close) / close * 100)}
+    change, ratio = values
+    return {"symbol":symbol, "code":symbol[2:], "name":quote["name"], "market":market_board(symbol),
+            "close":float(close), "upper":float(decimal(quote["upper"])), "change":change, "amount":float(daily_amount),
+            "turnover":float(turnover), "activity":ratio if ratio is not None else float(daily_amount/typical),
+            "medianAmount20":float(typical), "wickPct":float((high-close)/close*100)}
 
 
-def read_pool(db, excluded_codes, *, source=None, target=None):
+def read_pool(db, excluded_codes, *, source=None, target=None, adjusted=True):
     if source:
-        query, args = "SELECT payload FROM observation_pool WHERE source_day=?", (source,)
+        query, args = "SELECT source_day,target_day,payload FROM observation_pool WHERE source_day=?", (source,)
     elif target:
-        query, args = "SELECT payload FROM observation_pool WHERE target_day=?", (target,)
+        query, args = "SELECT source_day,target_day,payload FROM observation_pool WHERE target_day=?", (target,)
     else:
-        query, args = "SELECT payload FROM observation_pool ORDER BY source_day DESC LIMIT 1", ()
+        query, args = "SELECT source_day,target_day,payload FROM observation_pool ORDER BY source_day DESC LIMIT 1", ()
     row = db.execute(query, args).fetchone()
     if row is None:
         return None
-    pool = json.loads(row[0])
+    source_day, target_day, payload = row
+    pool = json.loads(payload)
+    pool.setdefault("sourceDate", source_day)
+    pool.setdefault("targetDate", target_day)
     pool["stocks"] = [row for row in pool["stocks"] if row["code"] not in excluded_codes]
+    if adjusted and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='watch_adjustment'").fetchone():
+        edits = {symbol: (action, payload) for symbol, action, payload in db.execute(
+            "SELECT symbol,action,payload FROM watch_adjustment WHERE target_day=? ORDER BY symbol", (pool["targetDate"],))
+            if symbol[2:] not in excluded_codes}
+        automatic = {row["symbol"]: row for row in pool["stocks"]}
+        manual = [dict(json.loads(payload), pinned=True) for symbol, (action, payload) in edits.items()
+                  if action == "add" and symbol not in automatic]
+        ordered = manual + [
+            dict(row, pinned=True) if edits.get(symbol, (None,))[0] in ("pin", "add") else row
+            for symbol, row in automatic.items() if edits.get(symbol, (None,))[0] != "remove"]
+        ordered.sort(key=lambda row: not row.get("pinned", False))
+        if len(ordered) > WATCH_POOL_LIMIT:
+            pool["issues"].append(f"手动自选优先，观察池已按 {WATCH_POOL_LIMIT} 只上限截取")
+        pool["stocks"] = ordered[:WATCH_POOL_LIMIT]
+        if manual:
+            pool["roles"] = list(dict.fromkeys([*(pool.get("roles") or
+                                   [tag["role"] for stock in automatic.values() for tag in stock["tags"]]), MANUAL_ROLE]))
+            pool["sectors"].append({"key": MANUAL_SECTOR, "name": MANUAL_ROLE, "kind": "focus",
+                                    "count":0, "codes":[row["symbol"] for row in manual]})
+    present = {row["symbol"] for row in pool["stocks"]}
     for sector in pool["sectors"]:
-        sector["codes"] = [symbol for symbol in sector["codes"] if symbol[2:] not in excluded_codes]
+        sector["codes"] = [symbol for symbol in sector["codes"] if symbol in present]
     return pool
+
+
+def adjust_watch_pool(db, excluded, target, code, action, *, live_quote=None):
+    symbol = ("sh" if code.startswith("6") else "sz") + code
+    if not market_board(symbol) or code in excluded or action not in {"add", "pin", "unpin", "remove"}:
+        raise ValueError("股票代码或观察池操作无效")
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        current = read_pool(db, excluded, target=target)
+        if not current:
+            raise ValueError("该日暂无观察池")
+        present = next((row for row in current["stocks"] if row["symbol"] == symbol), None)
+        existing = db.execute("SELECT action,payload FROM watch_adjustment WHERE target_day=? AND symbol=?",
+                              (target,symbol)).fetchone()
+        if action == "unpin":
+            db.execute("DELETE FROM watch_adjustment WHERE target_day=? AND symbol=? AND action='pin'", (target,symbol))
+        else:
+            payload = None
+            if action == "add":
+                original = read_pool(db, excluded, target=target, adjusted=False)
+                if not present and len(current["stocks"]) >= WATCH_POOL_LIMIT:
+                    raise ValueError(f"观察池已满 {WATCH_POOL_LIMIT} 只，请先移出一只")
+                if any(row["symbol"] == symbol for row in original["stocks"]):
+                    action = "pin"
+                else:
+                    entry = db.execute("SELECT payload FROM session WHERE day=?", (current["sourceDate"],)).fetchone()
+                    session = json.loads(entry[0]) if entry else {}
+                    quote = (session.get("observationQuotes") or {}).get(symbol) or {}
+                    if not quote and live_quote and target == dt.datetime.now(SHANGHAI).date().isoformat():
+                        date_stamp = target.replace("-", "")
+                        reference = decimal(live_quote.get("previous"))
+                        if (str(live_quote.get("stamp") or "").startswith(date_stamp) and reference and reference > 0
+                                and decimal(live_quote.get("upper")) == limit_price(reference, symbol)):
+                            quote = live_quote
+                    close, upper = (decimal(quote.get(key)) for key in ("close", "upper"))
+                    if (not quote or not close or not upper or not 0 < close <= upper or risky_name(quote.get("name")) or
+                            (session.get("risk") or {}).get(symbol, {}).get("excluded")):
+                        raise ValueError("该代码缺少当日有效报价或属于已排除股票")
+                    payload = json.dumps({
+                        "symbol":symbol, "code":code, "name":quote["name"], "market":market_board(symbol), "isST":False,
+                        "close":float(close), "upper":float(upper),
+                        "amount":float(decimal(quote.get("amount")) or 0), "change":quote_change(quote),
+                        "turnover":float(value) if (value := decimal(quote.get("turnover"))) is not None else None,
+                        "lhb":(session.get("lhb") or {}).get(code), "primaryRole":MANUAL_ROLE,
+                        "tags":[{"sector":MANUAL_SECTOR, "role":MANUAL_ROLE}],
+                    }, ensure_ascii=False)
+            elif not present:
+                raise ValueError("该股票当前未入池")
+            elif action == "pin" and existing and existing[0] == "add":
+                action, payload = existing
+            db.execute("""INSERT INTO watch_adjustment VALUES(?,?,?,?)
+                          ON CONFLICT(target_day,symbol) DO UPDATE SET action=excluded.action,payload=excluded.payload""",
+                       (target,symbol,action,payload))
+        return read_pool(db, excluded, target=target)

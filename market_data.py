@@ -13,6 +13,7 @@ import time
 from contextlib import suppress
 from decimal import Decimal, InvalidOperation, ROUND_HALF_UP
 from pathlib import Path
+from threading import Lock
 from zoneinfo import ZoneInfo
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
@@ -21,6 +22,7 @@ QUOTE_PATTERN = re.compile(r'v_((?:sh|sz)\d{6})="([^"]+)";')
 A_SHARE = re.compile(r"(?:sh(?:600|601|603|605|688)|sz(?:000|001|002|003|300|301))\d{3}\Z")
 PENNY = Decimal("0.01")
 LOG = logging.getLogger("market")
+MOOTDX_CONFIG_LOCK = Lock()
 
 
 def market_board(symbol):
@@ -57,7 +59,20 @@ def limit_price(reference, symbol):
 def risky_name(name):
     normalized = str(name or "").upper().replace(" ", "").replace("　", "")
     normalized = re.sub(r"^(?:XD|XR|DR)+", "", normalized)
-    return bool(re.match(r"^(?:S?\*?ST|SST|退市)", normalized)) or normalized.endswith("退")
+    return bool(re.match(r"^(?:S?\*?ST|SST|退市)", normalized)) or "退市整理" in normalized or normalized.endswith("退")
+
+
+def snapshot_bar(quote, day):
+    stamp = str(quote.get("stamp", ""))
+    if not re.fullmatch(r"\d{14}", stamp) or not stamp.startswith(day.strftime("%Y%m%d")) or stamp[8:] < "150000":
+        return None
+    fields = {key: decimal(quote.get(key)) for key in ("open", "high", "low", "close", "previous", "amount", "turnover")}
+    opened, high, low, close, previous, amount = (fields[key] for key in ("open", "high", "low", "close", "previous", "amount"))
+    if (None in (opened, high, low, close, previous, amount) or previous <= 0 or amount <= 0
+            or not 0 < low <= min(opened, close) <= max(opened, close) <= high):
+        return None
+    return {**fields, "preclose": previous, "turn": fields["turnover"], "date": day.isoformat(),
+            "isST": "1" if risky_name(quote.get("name")) else "0", "tradestatus": "1"}
 
 
 def source_code(symbol):
@@ -91,7 +106,9 @@ def quote_records(raw):
             "open": opened, "high": high, "low": low, "upper": decimal(fields[47]),
             "lots": decimal(fields[6]), "amount": amount, "change": decimal(fields[32]),
             "turnover": decimal(fields[38]), "activity": decimal(fields[49]) if len(fields) > 49 else None,
-            "bid": decimal(fields[9]), "bidLots": decimal(fields[10]),
+            "bid": decimal(fields[9]), "bidLots": decimal(fields[10]), "lower": decimal(fields[48]),
+            "ask": decimal(fields[19]), "askLots": decimal(fields[20]),
+            "floatCap": (cap * Decimal(100_000_000) if (cap := decimal(fields[44])) is not None and cap > 0 else None),
         }
 
 
@@ -177,15 +194,23 @@ def local_tdx(config_dir):
     from unittest.mock import patch
 
     config_dir.mkdir(parents=True, exist_ok=True)
-    with patch.object(Path, "home", return_value=config_dir):
-        import mootdx.config as config
-        from mootdx.consts import HQ_HOSTS
-        from mootdx.quotes import Quotes
-    config.CONF = str(config_dir / ".mootdx" / "config.json")
-    Path(config.CONF).parent.mkdir(parents=True, exist_ok=True)
-    if not Path(config.CONF).exists():
-        Path(config.CONF).write_text("{}", encoding="utf-8")
+    with MOOTDX_CONFIG_LOCK:
+        with patch.object(Path, "home", return_value=config_dir):
+            import mootdx.config as config
+            from mootdx.consts import HQ_HOSTS
+            from mootdx.quotes import Quotes
+        config.CONF = str(config_dir / ".mootdx" / "config.json")
+        Path(config.CONF).parent.mkdir(parents=True, exist_ok=True)
+        if not Path(config.CONF).exists():
+            Path(config.CONF).write_text("{}", encoding="utf-8")
     return Quotes, HQ_HOSTS
+
+
+def open_tdx_client(quotes, address, timeout):
+    # The SDK writes a shared BESTIP while constructing an explicit client.
+    with MOOTDX_CONFIG_LOCK:
+        return quotes.factory(market="std", server=address, heartbeat=True, timeout=timeout,
+                              auto_retry=False, raise_exception=True)
 
 
 def parse_concepts(content):
@@ -240,8 +265,7 @@ def connect_tdx(config_dir, preferred=None, *, quotes_only=False):
         client = None
         try:
             started = time.monotonic()
-            client = Quotes.factory(market="std", server=address, heartbeat=True, timeout=3,
-                                    auto_retry=False, raise_exception=True)
+            client = open_tdx_client(Quotes, address, 3)
             if quotes_only:
                 probe = client.bars('600000', frequency='1m', offset=1)
                 if probe is not None and not probe.empty and {"datetime", "close", "low"} <= set(probe.columns):

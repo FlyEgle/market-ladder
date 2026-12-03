@@ -1,14 +1,13 @@
 const stockDialog = $('detail');
 const canvas = $('stock-chart');
-const chartState = {stock:null, data:{}, period:'intraday', feed:'notices', pointer:null, geometry:null, ranges:{}, drag:null, averages:{}, hiddenAverages:new Set()};
-const prices = {gain:'#ca4150', loss:'#088171', line:'#265789', average:'#ac7422', label:'#5f728b'};
+const chartState = {stock:null, data:{}, period:'intraday', feed:'notices', pointer:null, geometry:null, ranges:{}, drag:null, averages:{}, hiddenAverages:new Set(), detailTimer:null, detailVersion:0};
+const detailRetryDelays = [5000, 8000, 12000, 15000, 20000, 25000, 35000];
 const recentBars = {day:90, week:32, year:10};
 const zoomButtons = [...$('chart-zoom').querySelectorAll('[data-zoom]')];
-const averageColors = {5:'#ad6600', 10:'#7840b2', 20:'#1264bb', 30:'#06745b', 60:'#3e4758'};
-const averagePeriods = Object.keys(averageColors);
+const averagePeriods = ['5','10','20','30','60'];
 const averageLegend = $('chart-ma');
 averageLegend.innerHTML = averagePeriods.map(period => '<button type="button" data-ma="' + period +
-  '" style="--ma-color:' + averageColors[period] + '" aria-pressed="true"><b>MA' + period +
+  '" style="--ma-color:var(--ma-' + period + ')" aria-pressed="true"><b>MA' + period +
   '</b><span class="ma-value">—</span></button>').join('');
 const averageButtons = [...averageLegend.children];
 
@@ -16,9 +15,9 @@ function metricNumber(value, unit='') {
   return typeof value === 'number' ? value.toFixed(2) + unit : '—';
 }
 
-function openStockDetail(stock, data) {
+function openStockDetail(stock, data, day, feed = 'notices', initialPeriod = 'intraday', context = '') {
   stopChartDrag();
-  Object.assign(chartState, {stock, data, period:'intraday', feed:'notices', pointer:null, ranges:{}, averages:{}, hiddenAverages:new Set()});
+  Object.assign(chartState, {stock, data, day, detailContext:context, period:initialPeriod, feed, pointer:null, ranges:{}, averages:{}, hiddenAverages:new Set()});
   $('detail-title').textContent = stock.name;
   $('detail-meta').textContent = [stock.code, stock.market, cleanIndustry(stock.industry)].join(' · ');
   $('detail-quote').innerHTML = '<b>' + esc(price(stock.close)) + '</b><span>' + esc(pct(stock.change)) + '</span>';
@@ -26,22 +25,14 @@ function openStockDetail(stock, data) {
   const concepts = stock.groups.filter(key => key.startsWith('concept:')).map(key => key.substring(8));
   const metrics = [
     ['当日换手率', metricNumber(stock.turnover ?? m.turnover, '%')], ['收盘封单额', money(stock.sealAmount)],
-    ['收盘成交额', money(stock.amount)], ['涨停价', price(stock.upper)],
-    ['量比', metricNumber(stock.activity, '×')], ['概念共振', concepts.length ? concepts.length + ' 个概念' : '—'],
-  ];
-  const finance = [
-    ['市盈率 TTM', metricNumber(m.pe, '×')], ['市净率', metricNumber(m.pb, '×')],
-    ['市销率 TTM', metricNumber(m.ps, '×')],
-    ['ROE', metricNumber(typeof m.roe === 'number' ? m.roe * 100 : null, '%')],
-    ['销售净利率', metricNumber(typeof m.margin === 'number' ? m.margin * 100 : null, '%')],
-    ['每股收益 TTM', metricNumber(m.eps, ' 元')], ['净利润', money(stock.profit)],
-    ['估值日期', m.date || '—'], ['财报期末', m.report || stock.report || '—'],
+    ['收盘成交额', money(stock.amount)], ['流通市值', money(stock.floatCap)],
+    ['龙虎榜', lhbLabel(stock.lhb)], ['概念共振', concepts.length ? concepts.length + ' 个概念' : '—'],
   ];
   const renderMetrics = rows => rows.map(([label, val]) =>
-    '<div><small>' + esc(label) + '</small><strong>' + esc(val) + '</strong></div>').join('');
+    '<div><small>' + esc(label) + '</small><strong>' +
+    (label === '龙虎榜' && stock.lhb?.listed ? '<button type="button" class="seat-link" data-feed="lhb">'+esc(val)+'</button>' : esc(val)) +
+    '</strong></div>').join('');
   $('detail-metrics').innerHTML = renderMetrics(metrics);
-  $('detail-finance').innerHTML = renderMetrics(finance);
-  $('detail-finance').parentElement.open = false;
   const facts = stock.streak ? [['板位', rowLevel(stock)], ['首封', stock.firstSeal || '待核验'],
     ['炸板', stock.openTimes ?? '待核验']] : [['板位', '未涨停'], ['20 日成交额中位数', money(stock.medianAmount20)]];
   $('detail-data').innerHTML = facts.map(([label, val]) => '<span>' + esc(label) + '<b>' + esc(val) + '</b></span>').join('');
@@ -50,11 +41,52 @@ function openStockDetail(stock, data) {
   stockDialog.scrollTop = 0;
   showMarketChart();
   showFeed();
+  $('detail-refresh').hidden = !served || !day;
+  $('detail-refresh-status').textContent = '';
+  if (served && day) updateStockDetail(stock, day);
 }
+
+async function updateStockDetail(stock, day, attempt = 0) {
+  if (chartState.stock !== stock || !stockDialog.open) return;
+  clearTimeout(chartState.detailTimer);
+  const version = ++chartState.detailVersion;
+  const status = $('detail-refresh-status');
+  let failed = false;
+  try {
+    const params = new URLSearchParams({symbol:stock.symbol, day});
+    if (chartState.detailContext) params.set('context',chartState.detailContext);
+    const response = await fetch('/detail?' + params, {signal:AbortSignal.timeout(5000)});
+    if (!response.ok) throw new Error('详情暂不可用');
+    const data = await response.json();
+    if (version !== chartState.detailVersion || !stockDialog.open) return;
+    if (Object.keys(data).some(key => JSON.stringify(data[key]) !== JSON.stringify(chartState.data[key]))) {
+      const changedKline = ['adjustment','movingAverages'].some(key=>key in data &&
+        JSON.stringify(chartState.data[key])!==JSON.stringify(data[key])) ||
+        ('day' in data && JSON.stringify(chartState.data.day?.at(-1)) !== JSON.stringify(data.day?.at(-1)));
+      chartState.data = {...chartState.data, ...data};
+      if (changedKline) chartState.averages = {};
+      showMarketChart();
+      showFeed();
+    }
+  } catch {
+    failed = true;
+  }
+  if (version !== chartState.detailVersion || !stockDialog.open) return;
+  const needsRetry = failed || chartState.data.adjustment!=='2' || !chartState.data.day?.length || !chartState.data.intraday?.length ||
+    (chartState.detailContext==='catalyst' && !Array.isArray(chartState.data.announcements));
+  const wait = detailRetryDelays[attempt];
+  status.textContent = needsRetry ? (wait ? '详情补档中' : '详情仍有缺项') : '';
+  if (needsRetry && wait) chartState.detailTimer = setTimeout(() => updateStockDetail(stock, day, attempt + 1), wait);
+}
+$('detail-refresh').addEventListener('click', () => updateStockDetail(chartState.stock, chartState.day));
 
 function showFeed() {
   $('feed-types').querySelectorAll('[data-feed]').forEach(button =>
     button.setAttribute('aria-pressed', button.dataset.feed === chartState.feed));
+  if (chartState.feed === 'lhb') {
+    renderSeatDetails(chartState.stock.lhb);
+    return;
+  }
   const field = chartState.feed === 'notices' ? 'announcements' : 'news';
   const rows = chartState.data[field];
   if (!rows?.length) {
@@ -72,6 +104,38 @@ function showFeed() {
       body + '</a>' : '<div class="feed-item">' + body + '</div>';
   }).join('');
   $('detail-feed').scrollTop = 0;
+}
+
+function renderSeatDetails(entry) {
+  const container = $('detail-feed');
+  if (!entry?.listed) {
+    container.innerHTML = '<div class="empty">当前归档无该股龙虎榜记录。</div>';
+    return;
+  }
+  const annotated = (entry.reports || []).map(report => ({
+    ...report, seats:entry.seatReports?.find(group => group.reason === report.reason)?.seats || [],
+  }));
+  const reasons = new Set(annotated.map(report => report.reason));
+  const reports = [...annotated, ...(entry.seatReports || []).filter(report => !reasons.has(report.reason))];
+  const amountText = n => '<span class="' + (n > 0 ? 'up' : n < 0 ? 'down' : '') + '">' + esc(money(n)) + '</span>';
+  const tags = (entry.tags || []).map(tag=>'<span class="badge">'+esc(tag)+'</span>').join('');
+  const institution = entry.institutionNet == null ? '' : '单日机构净额 ' + amountText(entry.institutionNet);
+  const heading = tags || institution ? '<div class="seat-tags">'+tags+institution+'</div>' : '';
+  const html = reports.map(report => {
+    const totals = typeof report.net === 'number' || typeof report.buy === 'number' || typeof report.sell === 'number'
+      ? '<p class="seat-totals">买入 '+esc(money(report.buy))+' · 卖出 '+esc(money(report.sell))+' · 净买 '+amountText(report.net)+'</p>' : '';
+    const seats = report.seats?.length ? '<div class="overflow"><table class="seat-detail-table" aria-label="龙虎榜席位">' +
+      '<thead><tr><th>席位</th><th>买入</th><th>卖出</th><th>净额</th></tr></thead><tbody>' +
+      report.seats.map(seat=>'<tr><td>'+(seat.seatKey ? '<button class="seat-link" type="button" data-seat-key="'+
+        esc(seat.seatKey)+'">'+esc(seat.name)+'</button><div class="seat-inline-tags">'+seatLabels(seat)+'</div>' : esc(seat.name))+
+        '</td><td>'+esc(money(seat.buy))+'</td><td>'+
+        esc(money(seat.sell))+'</td><td>'+amountText(seat.net)+'</td></tr>').join('')+'</tbody></table></div>'
+      : '<p class="seat-totals">席位明细待补。</p>';
+    return '<article class="seat-report"><h3>'+esc(report.reason || '上榜原因待补') +
+      (report.multiday ? ' <span class="badge">多日累计</span>' : '')+'</h3>'+totals+seats+'</article>';
+  }).join('');
+  container.innerHTML = heading + (html || '<div class="empty">已确认上榜，披露详情待补。</div>');
+  container.scrollTop = 0;
 }
 
 function minutesFromOpen(stamp) {
@@ -179,7 +243,8 @@ function showMarketChart() {
   $('chart-empty').textContent = '该交易日的' + ({intraday:'分时',day:'日 K',week:'周 K',year:'年 K'}[period]) + '数据暂缺。';
   $('chart-note').textContent = !points.length ? '' : period === 'intraday' ?
     '腾讯分时 · 蓝线价格 · 金线均价（可核验时） · 下图为每分钟成交额' :
-    '滚轮缩放 · 左右拖拽 · BaoStock 不复权 · 均线按当前 K 线周期计算' +
+    '滚轮缩放 · 左右拖拽 · ' + (chartState.data.adjustment==='2'?'BaoStock 前复权':'旧归档未复权') +
+    ' · 均线按当前 K 线周期计算' +
     (period === 'year' ? ' · 本年截至复盘日' : '');
   showChartRange();
   paintMarketChart();
@@ -201,6 +266,13 @@ function drawStroke(ctx, points, coordinate, style, width) {
     started = true;
   }
   ctx.stroke();
+}
+
+function chartAmountCeiling(rows, intraday) {
+  const field = intraday ? 3 : 5;
+  const continuous = intraday ? rows.filter(row=>!['0930','1500'].includes(row[0])) : rows;
+  const positive = continuous.map(row=>row[field]).filter(amount=>Number.isFinite(amount) && amount>0);
+  return Math.max(1,...(positive.length?positive:rows.map(row=>row[field]).filter(Number.isFinite)));
 }
 
 function paintMarketChart() {
@@ -237,12 +309,13 @@ function paintMarketChart() {
   const bottom = Math.max(0, min-pad), topPrice = max+pad;
   const y = (n) => top + (topPrice-n) / (topPrice-bottom) * (priceBottom-top);
   const getAmount = (row) => row[intraday ? 3 : 5];
-  const maximumAmount = Math.max(1,...rows.map(getAmount).filter(Number.isFinite));
-  const vHeight = (n) => n / maximumAmount * (volumeBottom-volumeTop);
+  const maximumAmount = chartAmountCeiling(rows,intraday);
+  const vHeight = (n) => Math.min(n / maximumAmount,1) * (volumeBottom-volumeTop);
 
   const theme = getComputedStyle(document.documentElement);
-  const gridColor = theme.getPropertyValue('--line').trim();
-  const labelColor = theme.getPropertyValue('--quiet').trim();
+  const color = key => theme.getPropertyValue(key).trim();
+  const gridColor = color('--line'), labelColor = color('--quiet');
+  const prices = {gain:color('--red'), loss:color('--green'), line:color('--tape-price'), average:color('--tape-vwap')};
   ctx.font = '11px system-ui, sans-serif';
   ctx.lineWidth = 1;
   ctx.textAlign = 'right';
@@ -276,39 +349,42 @@ function paintMarketChart() {
   rows.forEach((row,index) => {
     const x = getX(row,index);
     const up = intraday ? row[1] >= (rows[index-1]?.[1] ?? row[1]) : row[4] >= row[1];
-    const color = up ? prices.gain : prices.loss;
+    const candleColor = up ? prices.gain : prices.loss;
     const amount = getAmount(row);
     if (amount !== null && amount > 0) {
-      ctx.fillStyle = up ? '#e5a1a7' : '#8ac7b8';
+      ctx.fillStyle = color(up ? '--chart-volume-up' : '--chart-volume-down');
       const volumeWidth = intraday ? Math.max(1,(right-left)/240*.82) : candleWidth;
       ctx.fillRect(x-volumeWidth/2,volumeBottom-vHeight(amount),volumeWidth,vHeight(amount));
     }
     if (!intraday) {
-      ctx.strokeStyle = color; ctx.fillStyle = color;
+      ctx.strokeStyle = candleColor; ctx.fillStyle = candleColor;
       ctx.beginPath(); ctx.moveTo(x,y(row[2])); ctx.lineTo(x,y(row[3])); ctx.stroke();
       const o = y(row[1]), c = y(row[4]);
       ctx.fillRect(x-candleWidth/2,Math.min(o,c),candleWidth,Math.max(1.2,Math.abs(o-c)));
     }
   });
   if (intraday) {
-    ctx.setLineDash([3,4]);
-    ctx.strokeStyle = '#cc7b82';
-    const upper = y(chartState.stock.upper);
-    ctx.beginPath(); ctx.moveTo(left,upper); ctx.lineTo(right,upper); ctx.stroke();
-    ctx.setLineDash([]);
+    if (Number.isFinite(chartState.stock.upper)) {
+      ctx.setLineDash([3,4]);
+      ctx.strokeStyle = color('--chart-limit');
+      const upper = y(chartState.stock.upper);
+      ctx.beginPath(); ctx.moveTo(left,upper); ctx.lineTo(right,upper); ctx.stroke();
+      ctx.setLineDash([]);
+    }
     drawStroke(ctx,rows,(row,i) => row[2] === null ? null : [getX(row,i),y(row[2])],prices.average,1.25);
     drawStroke(ctx,rows,(row,i) => [getX(row,i),y(row[1])],prices.line,1.6);
   } else {
     for (const key of visibleAverages) {
+      const maColor = color('--ma-' + key);
       const points = rows.map((row,i) => {
         const average = averages[key]?.[rangeStart + i];
         return Number.isFinite(average) ? [getX(row,i), y(average)] : null;
       });
       const validPoints = points.filter(Boolean);
       if (validPoints.length === 1) {
-        ctx.fillStyle = averageColors[key];
+        ctx.fillStyle = maColor;
         ctx.beginPath(); ctx.arc(...validPoints[0],2,0,Math.PI*2); ctx.fill();
-      } else drawStroke(ctx,points,point => point,averageColors[key],1.35);
+      } else drawStroke(ctx,points,point => point,maColor,1.35);
     }
   }
 
@@ -317,7 +393,7 @@ function paintMarketChart() {
   const hit = rows[index];
   if (chartState.pointer !== null && hit) {
     const x = getX(hit,index), markY = y(hit[intraday ? 1 : 4]);
-    ctx.strokeStyle = '#8a9db6';
+    ctx.strokeStyle = color('--chart-crosshair');
     ctx.setLineDash([3,3]);
     ctx.beginPath(); ctx.moveTo(x,top); ctx.lineTo(x,volumeBottom); ctx.stroke();
     ctx.setLineDash([]);
@@ -404,7 +480,11 @@ canvas.addEventListener('keydown', (event) => {
   paintMarketChart();
 });
 new ResizeObserver(() => paintMarketChart()).observe(canvas);
-stockDialog.addEventListener('close', () => stopChartDrag());
+stockDialog.addEventListener('close', () => {
+  clearTimeout(chartState.detailTimer);
+  chartState.detailVersion++;
+  stopChartDrag();
+});
 
 stockDialog.addEventListener('click', (event) => {
   const button = event.target.closest('button');

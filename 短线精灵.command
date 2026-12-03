@@ -23,10 +23,16 @@ fi
 if [[ ${1:-} == (prepare|replay|cards) ]]; then
   exec caffeinate -i .venv/bin/python sprite.py "$@"
 fi
-if [[ ${1:-} == (run|serve) ]]; then
+if [[ ${1:-} == run ]]; then
+  exec caffeinate -i .venv/bin/python sprite.py "$@"
+elif [[ ${1:-} == serve ]]; then
   exec .venv/bin/python sprite.py "$@"
 fi
-if [[ $# == 0 ]] && /usr/bin/curl -fsS --max-time 1 http://127.0.0.1:8766/health >/dev/null; then
-  exec open http://127.0.0.1:8766/#sprite
+if [[ $# == 0 ]] && health=$(/usr/bin/curl -fsS --max-time 1 http://127.0.0.1:8766/health 2>/dev/null); then
+  if [[ $health == '{"version":10}' ]]; then
+    exec open http://127.0.0.1:8766/#sprite
+  fi
+  print '8766 端口仍在运行旧版工作台，请关闭旧版终端后重开。'
+  exit 1
 fi
-exec .venv/bin/python sprite.py run --open "$@"
+exec caffeinate -i .venv/bin/python sprite.py run --open "$@"

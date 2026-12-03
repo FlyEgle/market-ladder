@@ -1,6 +1,7 @@
 <div class="sprite-heading">
   <div><h1>短线精灵</h1><p id="sprite-date" class="panel-note"></p></div>
-  <div id="sprite-health" class="sprite-health" aria-live="polite"></div>
+  <div class="sprite-tools"><button id="sprite-sound" class="reset" type="button" aria-pressed="false">提示音关</button>
+    <div><div id="sprite-health" class="sprite-health" aria-live="polite"></div><div id="sprite-index" class="sprite-index"></div><div id="sprite-delivery" class="sprite-index" aria-live="polite"></div></div></div>
 </div>
 <details id="sprite-issues" class="quality" hidden><summary>数据覆盖</summary><ul></ul></details>
 <div class="sprite-layout">
@@ -11,12 +12,16 @@
     <div id="sprite-stocks" class="sprite-scroll"></div>
   </section>
   <section class="panel sprite-chart" aria-labelledby="sprite-chart-title">
-    <div class="panel-head"><div><h2 id="sprite-chart-title">个股分时</h2><p id="sprite-chart-meta" class="panel-note"></p></div><div id="sprite-last"></div></div>
-    <div class="sprite-legend"><span class="key-price">分时价格</span><span class="key-vwap">VWAP</span><span class="key-amount">分钟成交额</span><span class="key-base">同分钟基准</span></div>
-    <canvas id="sprite-canvas" role="img" tabindex="0" aria-label="股票分时价格、涨跌幅、VWAP、分钟成交额及历史基准"></canvas>
+    <div class="panel-head"><div><h2 id="sprite-chart-title">个股分时</h2><p id="sprite-chart-meta" class="panel-note"></p></div>
+      <div class="sprite-chart-actions"><div id="sprite-last"></div><button class="reset" id="sprite-detail" type="button" disabled>K 线 / 龙虎榜</button></div></div>
+    <div class="sprite-legend"><span class="key-price">分时价格</span><span class="key-vwap">VWAP</span><span class="key-index">深证成指</span><span class="key-amount">分钟成交额</span><span class="key-base">近 20 日同分钟基准</span></div>
+    <div id="sprite-canvas" role="img" aria-label="股票分时价格、涨跌幅、VWAP、深成指与成交额"></div>
     <p id="sprite-chart-note" class="sprite-chart-note">从观察池选择一只股票</p>
+    <a class="chart-credit" href="https://www.tradingview.com/" rel="noopener noreferrer" target="_blank">图表由 TradingView Lightweight Charts 提供</a>
   </section>
   <section class="panel sprite-events" aria-labelledby="sprite-feed-title">
+    <div class="panel-head"><h2>09:25 竞价雷达</h2></div>
+    <div id="sprite-auction" class="auction-feed"></div>
     <div class="panel-head"><h2 id="sprite-feed-title">实时异动</h2></div>
     <div id="sprite-events" class="sprite-scroll" aria-label="实时信号与板块共振"></div>
   </section>
