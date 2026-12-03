@@ -15,18 +15,18 @@ $('theme-switch').addEventListener('click', () => { applyTheme(wb.theme === 'dar
 const refreshClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false});
 
 function paintRefresh(status) {
-  const labels={running:'正在刷新',deferred:'等待收盘数据',done:'刷新完成',provisional:'收盘初版',warning:'归档已更新',error:'刷新未完成',skipped:'本次未更新'};
+  const labels={running:'正在刷新',busy:'后台正在归档',waiting:'归档状态已更新',deferred:'等待收盘数据',done:'刷新完成',provisional:'收盘初版',warning:'归档已更新',error:'刷新未完成',skipped:'本次未更新'};
   const panel=$('refresh-status'), button=$('workbench-refresh');
   if (!labels[status.state]) return;
   panel.hidden=false;
   panel.dataset.state=status.state;
-  button.disabled=status.state==='running';
+  button.disabled=['running','busy'].includes(status.state);
   const retry=status.nextRetry && Date.parse(status.nextRetry);
   const text={
     'workbench-refresh':button.disabled ? '刷新中…' : '刷新',
     'refresh-label':labels[status.state],
     'refresh-message':[status.day, status.message || status.error].filter(Boolean).join(' · '),
-    'refresh-retry':retry ? (retry>Date.now() ? '预计 '+refreshClock.format(retry)+(status.state==='provisional'?' 自动复核':' 自动重试') : '即将自动重试') : ''
+    'refresh-retry':retry ? (retry>Date.now() ? '预计 '+refreshClock.format(retry)+(status.nextStep==='lhb'?' 龙虎榜补抓':status.nextStep==='verify'?' 自动复核':' 自动重试') : '即将自动重试') : ''
   };
   for (const [id, value] of Object.entries(text)) {
     const element=$(id);
@@ -43,27 +43,33 @@ function queueRefreshCheck(delay) {
   refreshView.timer=setTimeout(checkRefreshStatus,delay);
 }
 
+function refreshStatus(status) {
+  if (status.error === '已有归档任务运行' || status.message === '已有归档任务运行') {
+    return {...status, state:'busy', message:'后台正在归档，完成后自动更新页面', nextRetry:null};
+  }
+  return status;
+}
+
 async function checkRefreshStatus() {
   const version=++refreshView.version;
   try {
-    const status=await workbenchRequest('/refresh-status');
+    const status=refreshStatus(await workbenchRequest('/refresh-status'));
     if (version!==refreshView.version) return;
-    const wasRunning=['running','deferred','provisional'].includes(refreshView.state);
     paintRefresh(status);
     refreshView.state=status.state;
+    if (status.archivedAt && status.archivedAt !== data[0]?.captured) refreshView.pending=true;
     const canReload=['review','watch','lhb'].includes(wb.page) && !$('detail').open;
-    const hasNewArchive=wasRunning && (data[0]?.date!==status.day || (data[0]?.provisional && status.state==='done'));
-    if (['done','warning','provisional'].includes(status.state) && (refreshView.requested || hasNewArchive)) refreshView.pending=true;
-    if (canReload && refreshView.pending && status.state!=='running') {
+    if (canReload && refreshView.pending) {
       location.reload();
       return;
     }
-    if (status.state!=='running') refreshView.requested=false;
-    queueRefreshCheck(status.state==='running' ? 1500 : 15000);
+    const waiting=['running','busy'].includes(status.state);
+    if (!waiting) refreshView.requested=false;
+    queueRefreshCheck(waiting ? 1500 : 15000);
   } catch (error) {
     if (version!==refreshView.version) return;
-    paintRefresh({state:'error',error:refreshError(error)});
-    queueRefreshCheck(12000);
+    if (!refreshView.requested) paintRefresh({state:'error',error:refreshError(error)});
+    queueRefreshCheck(refreshView.requested ? 1500 : 12000);
   }
 }
 
@@ -75,15 +81,18 @@ $('workbench-refresh').addEventListener('click', async () => {
   refreshView.state='running';
   paintRefresh({state:'running',message:'正在向本机工作台提交刷新请求'});
   try {
-    const status=await workbenchRequest('/refresh', {});
+    const status=refreshStatus(await workbenchRequest('/refresh', {}));
     if (version!==refreshView.version) return;
+    refreshView.state=status.state;
     paintRefresh(status);
-    queueRefreshCheck(0);
+    queueRefreshCheck(status.state==='busy' ? 1500 : 0);
   } catch (error) {
     if (version!==refreshView.version) return;
-    refreshView.requested=false;
-    paintRefresh({state:'error',error:refreshError(error)});
-    queueRefreshCheck(12000);
+    const status=refreshStatus({state:'error',error:refreshError(error)});
+    refreshView.state=status.state;
+    refreshView.requested=status.state==='busy';
+    paintRefresh(status);
+    queueRefreshCheck(refreshView.requested ? 1500 : 12000);
   }
 });
 

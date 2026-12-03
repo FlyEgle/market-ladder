@@ -1,20 +1,18 @@
 """Build the public views of archived sessions."""
 
-from market_ladder.feeds.market import decimal, market_board, risky_name
+from market_ladder.feeds.market import decimal, market_board
+from market_ladder.review.lhb import archive_lhb, lhb_symbol
 from market_ladder.review.pulse import pct_change
 from market_ladder.review.sectors import rank_groups
 
 
 def public_seat_board(session, excluded_codes):
     market = session.get("marketQuotes") or session.get("observationQuotes", {})
-    blocked = {symbol for symbol, evidence in session.get("risk", {}).items() if evidence["excluded"]}
     rows = []
-    for code, entry in session.get("lhb", {}).items():
-        symbol = ("sh" if code.startswith("6") else "sz") + code
+    for code, entry in archive_lhb(session, excluded_codes).items():
+        symbol = lhb_symbol(code)
         quote = market.get(symbol, {})
         name = quote.get("name") or entry.get("name") or code
-        if not market_board(symbol) or code in excluded_codes or symbol in blocked or risky_name(name):
-            continue
         report = (entry.get("reports") or [{}])[0]
         rows.append({"symbol": symbol, "code": code, "name": name, "market": market_board(symbol),
                      "close": float(value) if (value := decimal(quote.get("close"))) is not None else report.get("close"),

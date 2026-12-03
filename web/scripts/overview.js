@@ -162,7 +162,7 @@ document.querySelector('main').addEventListener('click', (event) => {
   const button = event.target.closest('button');
   if (!button || button.id === 'ladder-toggle') return;
   if (button.dataset.seatView || button.dataset.seatKey) return;
-  if (button.closest('#watch,#sprite,#settings,#pulse') && !button.dataset.stock) return;
+  if (button.closest('#watch,#sprite,#settings,#pulse,#lhb') && !button.dataset.stock) return;
   const {kind, group, level, reveal, stock} = button.dataset;
   if (stock) return detail(stock, button.dataset.stockFeed);
   if (kind && kind !== state.kind) { state.kind = kind; state.group = ''; state.level = 0; }

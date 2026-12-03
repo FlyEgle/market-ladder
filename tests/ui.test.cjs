@@ -8,6 +8,7 @@ class Element {
   constructor(tagName = 'DIV', textContent = '', key = '', children = []) {
     this.tagName = tagName;
     this.textContent = textContent;
+    this.value = '';
     this.props = new Map();
     if (key) this.setAttribute('data-live-key', key);
     this.children = [];
@@ -90,7 +91,7 @@ test('completed archive refresh reloads the 龙虎榜 route after a popup closes
   env.location.reload = () => { reloads++; };
   modal.open = true;
   await run(`wb.page='lhb'; refreshView.requested=true; refreshView.state='running';
-    workbenchRequest=async()=>({state:'done',day:'2026-12-02'}); checkRefreshStatus()`);
+    workbenchRequest=async()=>({state:'done',day:'2026-12-02',archivedAt:'2026-12-02T17:30:00+08:00'}); checkRefreshStatus()`);
   assert.equal(reloads,0);
   assert.equal(run('refreshView.pending'),true);
   modal.open = false;
@@ -266,4 +267,75 @@ test('ladder global view shows all stocks and preserves compact filters and deta
   assert.equal(env.state.group,'concept:甲');
   assert.equal(env.state.level,1);
   assert.equal($('clear-ladder').hidden,false);
+});
+
+test('same-day provisional archive reloads the observation pool by captured timestamp', async () => {
+  const {run,env,timers} = load('workbench.js','tape-chart.js');
+  env.data[0].captured='2026-12-01T15:16:00+08:00';
+  let reloads=0;
+  env.location.reload=()=>{ reloads++; };
+  await run("wb.page='watch'; workbenchRequest=async()=>({state:'provisional',day:'2026-12-01',archivedAt:data[0].captured}); checkRefreshStatus()");
+  assert.equal(reloads,0);
+  assert.equal(timers.at(-1).delay,15000);
+  await run("workbenchRequest=async()=>({state:'provisional',day:'2026-12-01',archivedAt:'2026-12-01T16:36:00+08:00'}); checkRefreshStatus()");
+  assert.equal(reloads,1);
+});
+
+test('manual lock contention keeps the user waiting and reloads only after a newer archive', async () => {
+  const {run,$,env,timers}=load('workbench.js','tape-chart.js');
+  env.data[0].captured='original';
+  let reloads=0;
+  env.location.reload=()=>{ reloads++; };
+  await run("wb.page='watch'; workbenchRequest=async()=>({state:'running',day:'2026-12-01'}); checkRefreshStatus()");
+  await run("refreshView.requested=true; workbenchRequest=async()=>({state:'deferred',error:'已有归档任务运行',archivedAt:'original',nextRetry:'2026-12-01T17:00:00+08:00'}); checkRefreshStatus()");
+  assert.equal(run('refreshView.requested'),true);
+  assert.equal(timers.at(-1).delay,1500);
+  assert.match($('refresh-message').textContent,/完成后自动更新页面/);
+  assert.equal($('refresh-retry').textContent,'');
+  assert.equal(reloads,0);
+  await run("workbenchRequest=async()=>({state:'provisional',archivedAt:'new'}); checkRefreshStatus()");
+  assert.equal(reloads,1);
+});
+
+test('龙虎榜 market, evidence and text filters compose and reset; missing amounts sort last', () => {
+  const {run,$,env}=load('review.js');
+  const stock=(code,name,market,net,checked,reason,amount)=>({code,symbol:(code.startsWith('6')?'sh':'sz')+code,
+    name,market,net,lhb:{seatChecked:checked,reports:[{reason,amount}]}});
+  env.session={seatBoard:[
+    stock('600000','浦发','沪市主板',null,true,'涨幅偏离',1),
+    stock('600001','示例甲','沪市主板',-8,false,'三日偏离',5),
+    stock('300002','示例乙','创业板',15,true,'换手率',10),
+    stock('600003','示例丙','沪市主板',3,false,'三日偏离',6),
+  ],issues:[{label:'龙虎榜仍在分批披露，待补齐'}]};
+  env.selected=()=>env.session;
+  $('lhb-sort').value='sell';
+  run('renderSeatBoard(session)');
+  assert.ok($('seat-board-rows').innerHTML.indexOf('示例甲') < $('seat-board-rows').innerHTML.indexOf('示例乙'));
+  assert.ok($('seat-board-rows').innerHTML.indexOf('浦发') > $('seat-board-rows').innerHTML.indexOf('示例乙'));
+  $('lhb-market').value='沪市主板';
+  $('lhb-verified').value='no';
+  $('lhb-flow').value='sell';
+  $('lhb-search').value='三日';
+  $('lhb-search').listeners.input();
+  assert.match($('lhb-count').textContent,/1 \/ 4/);
+  assert.match($('seat-board-rows').innerHTML,/示例甲/);
+  assert.match($('seat-board-note').textContent,/2\/4.*待补齐/);
+  $('lhb-clear').listeners.click();
+  assert.match($('lhb-count').textContent,/4 \/ 4/);
+});
+
+test('观察池 text search and turnover sort preserve pinned stocks', () => {
+  const {run,$,env}=load('watch.js','review.js');
+  const stock=(code,name,turnover,pinned=false)=>({code,symbol:'sz'+code,name,turnover,pinned,tags:[]});
+  env.pool={sectors:[],stocks:[stock('000001','测试甲',2,true),stock('000002','测试乙',8),stock('000003','测试丙',5)]};
+  env.selected=()=>({observation:env.pool});
+  $('watch-sort').value='turnover';
+  run('renderWatchRows(pool)');
+  assert.ok($('watch-rows').innerHTML.indexOf('测试甲') < $('watch-rows').innerHTML.indexOf('测试乙'));
+  assert.ok($('watch-rows').innerHTML.indexOf('测试乙') < $('watch-rows').innerHTML.indexOf('测试丙'));
+  $('watch-search').value='000003';
+  $('watch-search').listeners.input();
+  assert.match($('watch-count').textContent,/1 \/ 3/);
+  assert.match($('watch-rows').innerHTML,/测试丙/);
+  assert.doesNotMatch($('watch-rows').innerHTML,/测试甲/);
 });

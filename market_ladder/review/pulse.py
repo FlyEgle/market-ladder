@@ -13,7 +13,7 @@ from statistics import mean
 import requests
 
 from market_ladder.feeds.market import SHANGHAI, api_rows, decimal, fetch_quotes, market_board, risky_name, snapshot_bar
-from market_ladder.review.lhb import leaderboard, risks
+from market_ladder.review.lhb import DISCLOSURE_PENDING, archive_lhb, leaderboard, merge_lhb, risks, seat_coverage
 from market_ladder.feeds.eastmoney import snapshot_annotations
 from market_ladder.review.sectors import rank_groups
 from market_ladder.watch.selector import strong_quote
@@ -154,22 +154,16 @@ def enrich_review(db, session, bs, previous_reference, excluded_codes):
                         key=lambda symbol: -(decimal(active.get(symbol, {}).get("amount")) or 0))
     for symbol in candidates[:60]:
         eligible[symbol] = {"symbol":symbol, "code":symbol[2:], "name":session["observationQuotes"][symbol]["name"]}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
-        seatwork = workers.submit(leaderboard, day, [stock["code"] for stock in [*eligible.values(), *caps]])
-        risk_check = risks(db, day, eligible.values())
-        seat_info, missing = seatwork.result()
     previous_seats = db.execute("SELECT payload FROM session WHERE day=?", (session["date"],)).fetchone()
     archived_seats = json.loads(previous_seats[0]).get("lhb", {}) if previous_seats else {}
-    if not seat_info:
-        seat_info = archived_seats
-        if seat_info and missing:
-            missing += "，沿用同日归档"
-    else:
-        for code, entry in seat_info.items():
-            previous_entry = archived_seats.get(code, {})
-            if not entry.get("seatChecked") and previous_entry.get("seatChecked"):
-                seat_info[code] = {**previous_entry, **entry, **{field: previous_entry[field]
-                                   for field in ("seatChecked", "institutionNet", "signals", "tags", "seatReports") if field in previous_entry}}
+    with concurrent.futures.ThreadPoolExecutor(max_workers=2) as workers:
+        seatwork = workers.submit(leaderboard, day, [stock["code"] for stock in [*eligible.values(), *caps]],
+                                  excluded=excluded_codes, market=active, previous=archived_seats)
+        risk_check = risks(db, day, eligible.values())
+        seat_info, missing = seatwork.result()
+    if not seat_info and archived_seats and missing:
+        missing += "，沿用同日归档"
+    seat_info = merge_lhb(archived_seats, seat_info)
     blocked = {symbol for symbol, info in risk_check.items() if info["excluded"]}
     session["excludedRisk"] = [item for item in all_stocks if item["symbol"] in blocked]
     session["stocks"] = [dict(item, groups=[], lhb=seat_info.get(item["code"]))
@@ -193,6 +187,11 @@ def enrich_review(db, session, bs, previous_reference, excluded_codes):
     session["issues"] = [item for item in session["issues"] if not item["label"].startswith(("龙虎榜", "扫雷", "沪深成交额"))]
     if missing:
         session["issues"].append({"label":missing, "count":None})
+    seats = seat_coverage(archive_lhb(session, excluded_codes))
+    if not seats["complete"]:
+        session["issues"].append({"label":DISCLOSURE_PENDING, "count":None})
+    if seats["checked"] < seats["expected"]:
+        session["issues"].append({"label":f"龙虎榜席位已核 {seats['checked']}/{seats['expected']}", "count":None})
     if response["riskExpected"] > response["riskChecked"]:
         session["issues"].append({"label":"扫雷公告/通达信覆盖缺口", "count":response["riskExpected"]-response["riskChecked"]})
     if session["pulse"]["change"] is None:

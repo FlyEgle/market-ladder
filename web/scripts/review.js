@@ -114,18 +114,51 @@ document.addEventListener('click', event => {
   openSeatHistory(button.dataset.seatKey);
 });
 
+function newestSeatReport(stock) {
+  return stock.lhb.reports?.[0];
+}
+
+function compareNumbers(a, b, direction = -1) {
+  if (!Number.isFinite(a)) return Number.isFinite(b) ? 1 : 0;
+  if (!Number.isFinite(b)) return -1;
+  return direction * (a - b);
+}
+
 function renderSeatBoard(session) {
-  const rows = session?.seatBoard || [];
-  const checked = rows.filter(row => row.lhb.seatChecked).length;
-  $('seat-board-note').textContent = rows.length ? rows.length + ' 只上榜 · ' + checked + ' 只已核席位 · adata / 东方财富' : '当前交易日暂无龙虎榜归档';
+  const all = session?.seatBoard || [];
+  const checked = all.filter(row => row.lhb.seatChecked).length;
+  const pending = session?.issues?.some(item => item.label === '龙虎榜仍在分批披露，待补齐');
+  const note = all.length ? all.length + ' 只上榜 · 席位已核 ' + checked + '/' + all.length + ' · 东方财富 / adata'
+    : '当前交易日暂无龙虎榜归档';
+  $('seat-board-note').textContent = note + (pending ? ' · 龙虎榜仍在分批披露，待补齐' : '');
+
+  const term = $('lhb-search').value.trim().toLowerCase();
+  const market = $('lhb-market').value, verified = $('lhb-verified').value, flow = $('lhb-flow').value;
+  const sort = $('lhb-sort').value || 'net';
+  const rows = all.filter(row => (!market || row.market === market)
+    && (!verified || Boolean(row.lhb.seatChecked) === (verified === 'yes'))
+    && (!flow || (flow === 'buy' ? row.net > 0 : row.net < 0))
+    && (!term || [row.name, row.code, ...(row.lhb.reports || []).map(report=>report.reason)]
+      .some(value=>String(value ?? '').toLowerCase().includes(term))));
+  const metric = row => sort === 'amount' ? newestSeatReport(row)?.amount : sort === 'change' ? row.change : row.net;
+  rows.sort((a,b) => (sort === 'code' ? 0 : compareNumbers(metric(a),metric(b),sort === 'sell' ? 1 : -1))
+    || a.code.localeCompare(b.code));
+  $('lhb-count').textContent = all.length ? '显示 ' + rows.length + ' / ' + all.length + ' 只' : '';
   $('seat-board-rows').innerHTML = rows.length ? rows.map(row => {
-    const report = row.lhb.reports?.[0];
+    const report = newestSeatReport(row);
     return '<tr><td><button class="tname" data-stock="'+esc(row.symbol)+'" data-stock-feed="lhb">'+esc(row.name)+' <span>'+esc(row.code)+'</span></button></td>'
       + '<td class="'+(row.change > 0 ? 'up' : row.change < 0 ? 'down' : '')+'">'+esc(pct(row.change))+'</td>'
-      + '<td class="seat-reason">'+esc(report?.reason || '待补')+'</td><td class="num '+(row.net > 0 ? 'up' : row.net < 0 ? 'down' : '')+'">'
-      + esc(money(row.net))+'</td><td>'+lhbBadges(row.lhb)+'</td></tr>';
-  }).join('') : '<tr><td colspan="5" class="empty">暂无已归档龙虎榜。</td></tr>';
+      + '<td class="seat-reason">'+esc(report?.reason || '待补')+'</td><td class="num">'+esc(money(report?.amount))+'</td>'
+      + '<td class="num '+(row.net > 0 ? 'up' : row.net < 0 ? 'down' : '')+'">'+esc(money(row.net))+'</td><td>'+lhbBadges(row.lhb)+'</td></tr>';
+  }).join('') : '<tr><td colspan="6" class="empty">'+(all.length ? '没有符合筛选条件的上榜股。' : '暂无已归档龙虎榜。')+'</td></tr>';
 }
+
+const lhbFilters = ['lhb-search','lhb-market','lhb-verified','lhb-flow','lhb-sort'];
+for (const id of lhbFilters) $(id).addEventListener(id === 'lhb-search' ? 'input' : 'change', ()=>renderSeatBoard(selected()));
+$('lhb-clear').addEventListener('click', () => {
+  for (const id of lhbFilters) $(id).value = id === 'lhb-sort' ? 'net' : '';
+  renderSeatBoard(selected());
+});
 
 function renderResearch(session) {
   renderSeatBoard(session);

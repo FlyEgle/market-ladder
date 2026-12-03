@@ -87,6 +87,15 @@
       </form>
       <div id="watch-roles" class="watch-sectors" role="group" aria-label="观察池四维分类"></div>
       <div id="watch-sectors" class="watch-sectors" role="group" aria-label="观察池板块"></div>
+      <div class="filters">
+        <label class="search"><span aria-hidden="true">⌕</span><input id="watch-search" type="search" placeholder="搜索股票或代码" aria-label="搜索观察池股票或代码"></label>
+        <select id="watch-sort" aria-label="观察池排序">
+          <option value="">入池顺序</option><option value="change">涨幅从高到低</option><option value="turnover">换手率从高到低</option>
+          <option value="activity">量比从高到低</option><option value="amount">成交额从高到低</option>
+        </select>
+        <button type="button" class="reset" id="watch-clear">重置筛选</button>
+        <span id="watch-count" class="filter-label" aria-live="polite"></span>
+      </div>
       <details id="watch-issues" class="watch-issues" hidden><summary>数据覆盖提示</summary><ul></ul></details>
       <div class="overflow">
         <table aria-label="观察池个股"><thead><tr><th scope="col">股票</th><th scope="col">入池角色</th><th scope="col">涨幅</th><th scope="col">换手率</th><th scope="col">量比</th><th scope="col">成交额</th><th scope="col">首封 / 炸板</th><th scope="col">龙虎榜</th><th id="watch-adjust-heading" scope="col" hidden>操作</th></tr></thead><tbody id="watch-rows"></tbody></table>
@@ -105,7 +114,18 @@
         <button type="button" class="tab" data-seat-view="catalogue" aria-pressed="false">席位库</button>
       </div>
     </div>
-    <div id="seat-board" class="overflow"><table aria-label="龙虎榜"><thead><tr><th>股票</th><th>涨幅</th><th>上榜原因</th><th>榜单净买额</th><th>资金标签 / 席位</th></tr></thead><tbody id="seat-board-rows"></tbody></table></div>
+    <div id="seat-board">
+      <div class="filters">
+        <label class="search"><span aria-hidden="true">⌕</span><input id="lhb-search" type="search" placeholder="搜索股票、代码或上榜原因" aria-label="搜索龙虎榜"></label>
+        <select id="lhb-market" aria-label="龙虎榜市场"><option value="">全部市场</option><option>沪市主板</option><option>深市主板</option><option>创业板</option><option>科创板</option></select>
+        <select id="lhb-verified" aria-label="席位核验状态"><option value="">全部席位状态</option><option value="yes">席位已核</option><option value="no">席位待核</option></select>
+        <select id="lhb-flow" aria-label="龙虎榜资金方向"><option value="">全部资金方向</option><option value="buy">净买入</option><option value="sell">净卖出</option></select>
+        <select id="lhb-sort" aria-label="龙虎榜排序"><option value="net">净买额从高到低</option><option value="sell">净卖额从高到低</option><option value="amount">榜单成交额从高到低</option><option value="change">涨幅从高到低</option><option value="code">按股票代码</option></select>
+        <button type="button" class="reset" id="lhb-clear">重置筛选</button>
+        <span id="lhb-count" class="filter-label" aria-live="polite"></span>
+      </div>
+      <div class="overflow"><table aria-label="龙虎榜"><thead><tr><th scope="col">股票</th><th scope="col">涨幅</th><th scope="col">上榜原因</th><th scope="col">榜单成交额</th><th scope="col">榜单净买额</th><th scope="col">资金标签 / 席位</th></tr></thead><tbody id="seat-board-rows"></tbody></table></div>
+    </div>
     <div id="seat-catalogue" hidden>
       <div class="filters">
         <label class="search"><span aria-hidden="true">⌕</span><input id="seat-search" type="search" placeholder="搜索席位全称或游资别名" aria-label="搜索席位全称或游资别名"></label>

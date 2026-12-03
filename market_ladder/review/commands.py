@@ -12,7 +12,7 @@ from market_ladder.core.db import open_database
 from market_ladder.core.settings import read_excluded_codes
 from market_ladder.feeds.market import market_board, risky_name
 from market_ladder.paths import DATABASE, EXCLUDED_STOCKS, OFFLINE_PAGE
-from market_ladder.review.collector import ArchiveDeferred, NonTradingDay, archive_lock, collect, report_refresh
+from market_ladder.review.collector import ArchiveBusy, ArchiveDeferred, NonTradingDay, archive_lock, collect, report_refresh
 from market_ladder.review.close_inputs import load_quote_folder, preferred_tdx, valid_close_quote
 from market_ladder.review.lhb import alias_styles, record_seats, seat_flow_labels, sync_aliases
 from market_ladder.review.public import public_seat_board, public_session
@@ -54,11 +54,15 @@ def main(argv):
     parser.add_argument("--previous-pool", type=Path, help="补档时用于溢价对比的前一交易日同源涨停池 JSON")
     parser.add_argument("--quote-folder", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--refresh-feeds", action="store_true", help="重新读取当日资讯")
-    parser.add_argument("--skip-details", action="store_true", help="仅更新涨停榜")
+    parser.add_argument("--skip-details", action="store_true", help="跳过个股详情补档")
+    parser.add_argument("--db-only", action="store_true", help="个股详情仅写入数据库")
+    parser.add_argument("--skip-push", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--dry-run", type=Path, help="将飞书卡片保存为 JSON 以便预览")
     parser.add_argument("--progress-file", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--verify-close", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
+    if args.db_only and args.command != "details":
+        parser.error("--db-only 仅用于 details")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     excluded_codes = read_excluded_codes(EXCLUDED_STOCKS)
     args.db.parent.mkdir(parents=True, exist_ok=True)
@@ -73,14 +77,15 @@ def main(argv):
             try:
                 with archive_lock(args.db.with_suffix(".details.sqlite3")), closing(open_database(args.db)) as db:
                     extend_details(db, public, refresh_feeds=args.refresh_feeds, close_quotes=quotes)
-                with suppress(ArchiveDeferred), archive_lock(args.db), closing(open_database(args.db)) as db:
-                    render(db, args.output, excluded_codes)
+                if not args.db_only:
+                    with suppress(ArchiveDeferred), archive_lock(args.db), closing(open_database(args.db)) as db:
+                        render(db, args.output, excluded_codes)
             except (RuntimeError, OSError, sqlite3.Error, ValueError) as error:
                 if args.command == "details":
                     raise
                 LOG.warning("个股详情补档失败：%s", type(error).__name__)
     except (ArchiveDeferred, NonTradingDay) as error:
-        report_refresh(args, str(error))
+        report_refresh(args, str(error), reason="archive_busy" if isinstance(error, ArchiveBusy) else None)
         raise
 
 
@@ -164,7 +169,7 @@ def run_command(args, excluded_codes):
                      len(pool["stocks"]) if pool is not None else "未更新")
             report_refresh(args, f"已归档 {len(session['stocks'])} 只涨停股，正在发布看板与飞书摘要")
         delivery_error = None
-        if args.command in ("refresh", "push"):
+        if args.command in ("refresh", "push") and not args.skip_push:
             from market_ladder.sprite.feishu import configuration, push_summary, sending_enabled
 
             config = configuration(args.db) if not args.dry_run else (None, "")

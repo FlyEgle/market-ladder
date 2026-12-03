@@ -42,6 +42,10 @@ class ArchiveDeferred(RuntimeError):
     pass
 
 
+class ArchiveBusy(ArchiveDeferred):
+    pass
+
+
 class NonTradingDay(RuntimeError):
     pass
 
@@ -50,13 +54,13 @@ def close_disagreements_exceeded(count, candidates):
     return count >= 5 or count * 20 > candidates
 
 
-def report_refresh(args, message):
+def report_refresh(args, message, *, reason=None):
     path = getattr(args, "progress_file", None)
     if path is None:
         return
     try:
         temporary = path.with_suffix(".tmp")
-        temporary.write_text(json.dumps({"message": message}, ensure_ascii=False), encoding="utf-8")
+        temporary.write_text(json.dumps({"message": message, "reason": reason}, ensure_ascii=False), encoding="utf-8")
         temporary.replace(path)
     except OSError:
         LOG.debug("无法写入刷新进度")
@@ -68,7 +72,7 @@ def archive_lock(path):
         try:
             stack.enter_context(database_lock(path, "archive"))
         except BlockingIOError:
-            raise ArchiveDeferred("已有归档任务运行") from None
+            raise ArchiveBusy("已有归档任务运行") from None
         yield
 
 

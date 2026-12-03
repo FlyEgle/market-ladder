@@ -4,14 +4,10 @@ import datetime as dt
 import json
 import logging
 import sqlite3
-import subprocess
-import sys
 import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
-from tempfile import TemporaryDirectory
 from threading import Event, Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 
@@ -24,8 +20,9 @@ from market_ladder.catalyst import scheduler as catalyst_schedule
 from market_ladder.core.db import connect_sqlite, open_database
 
 from market_ladder.core.settings import read_excluded_codes, save_settings
-from market_ladder.paths import DATABASE, EXCLUDED_STOCKS, ROOT, WEB_DIR
+from market_ladder.paths import EXCLUDED_STOCKS, ROOT, WEB_DIR
 from market_ladder.workbench.details import merge_catalyst_detail, stock_detail_job
+from market_ladder.workbench.refresh import ArchiveRefresh
 from market_ladder.workbench.renderer import render_page
 from market_ladder.workbench.series import ChartCache, chart_archives, series
 from market_ladder.feeds.market import SHANGHAI, market_board
@@ -47,118 +44,11 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
     demand_worker = ThreadPoolExecutor(max_workers=2, thread_name_prefix="catalyst-details")
     demand_cache = ChartCache(limit=10, ttl=60)
     demand_gate = Lock()
-    detail_jobs = {}
     webhook_lock = Lock()
     last_test = 0
-    refresh_gate = Lock()
-    refresh_state = {"state": "idle"}
-    progress_file = None
     stop_schedule = Event()
     root = ROOT
-
-    def refresh_progress():
-        if progress_file is None:
-            return None
-        try:
-            return json.loads(progress_file.read_text(encoding="utf-8")).get("message")
-        except (OSError, ValueError, AttributeError):
-            return None
-
-    def archived_edition(day):
-        try:
-            with closing(connect()) as db:
-                row = db.execute("SELECT payload FROM session WHERE day=?", (day,)).fetchone()
-            return json.loads(row[0]) if row else {}
-        except (sqlite3.Error, ValueError):
-            return {}
-
-    def run_details(path, output, day):
-        command = [sys.executable, "-m", "market_ladder", "details", "--db", str(path),
-                   "--output", str(output), "--day", day]
-        try:
-            subprocess.run(command, cwd=root, timeout=1800, check=True)
-        except (OSError, subprocess.SubprocessError) as error:
-            LOG.warning("%s 个股详情稍后可补档：%s", day, type(error).__name__)
-
-    def refresh_archive(started, verify_close):
-        nonlocal progress_file
-        state = {"state": "error", "day": started.date().isoformat(), "error": "刷新未完成，请查看启动工作台的终端。"}
-        try:
-            with TemporaryDirectory(prefix="market-refresh-") as directory:
-                progress_file = Path(directory) / "status.json"
-                path = db_path.resolve()
-                output_root = root if path == DATABASE.resolve() else path.parent
-                output = output_root / "index.html"
-                command = [sys.executable, "-m", "market_ladder", "refresh", "--db", str(path),
-                           "--output", str(output), "--progress-file", str(progress_file), "--skip-details"]
-                if verify_close:
-                    command.append("--verify-close")
-                try:
-                    subprocess.run(command, cwd=root, timeout=600, check=True)
-                except subprocess.CalledProcessError as error:
-                    message = refresh_progress()
-                    if error.returncode == 75:
-                        state.update(state="deferred", error=message or "收盘数据暂时未通过核验")
-                    elif error.returncode == 76:
-                        state.update(state="skipped", error=message or "今日为非交易日")
-                    elif message and message.startswith("收盘数据已归档"):
-                        state.update(state="warning", error=message)
-                else:
-                    state = {"state": "done", "day": state["day"],
-                             "message": refresh_progress() or "收盘归档已更新"}
-                    if archived_edition(state["day"]).get("provisional"):
-                        state["state"] = "provisional"
-                if state["state"] in ("done", "provisional", "warning") and not stop_schedule.is_set():
-                    key = state["day"], bool(archived_edition(state["day"]).get("provisional"))
-                    for previous in list(detail_jobs):
-                        if previous[0] != state["day"] and detail_jobs[previous].done():
-                            del detail_jobs[previous]
-                    if key not in detail_jobs or detail_jobs[key].done():
-                        detail_jobs[key] = details_worker.submit(run_details, path, output, state["day"])
-        except (OSError, subprocess.SubprocessError):
-            pass
-        finally:
-            with refresh_gate:
-                progress_file = None
-                retry = started + dt.timedelta(minutes=15)
-                if auto_refresh and state["state"] in ("deferred", "error") and retry.time() < dt.time(22):
-                    state["nextRetry"] = retry.isoformat(timespec="seconds")
-                if auto_refresh and state["state"] == "provisional":
-                    after = started.replace(hour=17, minute=30, second=0, microsecond=0)
-                    state["nextRetry"] = max(after, retry).isoformat(timespec="seconds") if started >= after else after.isoformat(timespec="seconds")
-                refresh_state.clear()
-                refresh_state.update(state)
-
-    def start_refresh(*, verify_close=False):
-        now = dt.datetime.now(SHANGHAI)
-        if now.time() < dt.time(15, 15):
-            return {"error": "北京时间 15:15 后可更新收盘归档。"}, 409
-        with refresh_gate:
-            if refresh_state["state"] == "running":
-                return dict(refresh_state), 202
-            if not verify_close and now.time() >= dt.time(17, 30):
-                verify_close = bool(archived_edition(now.date().isoformat()).get("provisional"))
-            refresh_state.clear()
-            refresh_state.update(state="running", day=now.date().isoformat(), message="刷新请求已受理")
-            Thread(target=refresh_archive, args=(now, verify_close), name="close-refresh", daemon=False).start()
-            return dict(refresh_state), 202
-
-    def schedule_refresh():
-        while not stop_schedule.wait(10):
-            now = dt.datetime.now(SHANGHAI)
-            if now.weekday() >= 5 or not dt.time(15, 15) <= now.time() < dt.time(22):
-                continue
-            day = now.date().isoformat()
-            with refresh_gate:
-                retry = refresh_state.get("nextRetry")
-                if refresh_state["state"] == "running" or (refresh_state.get("day") == day and
-                        (refresh_state["state"] == "skipped" or (retry and now < dt.datetime.fromisoformat(retry)))):
-                    continue
-            edition = archived_edition(day)
-            provisional = bool(edition.get("publishComplete") and edition.get("provisional"))
-            if edition.get("publishComplete") and (not provisional or now.time() < dt.time(17, 30)):
-                continue
-            start_refresh(verify_close=provisional)
+    refresh = ArchiveRefresh(db_path, stop_schedule, details_worker, automatic=auto_refresh)
 
     def settings():
         webhook, _ = configuration(db_path)
@@ -212,19 +102,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                 if route.path == "/settings":
                     return self.out(settings())
                 if route.path == "/refresh-status":
-                    with refresh_gate:
-                        state = dict(refresh_state)
-                        if state["state"] == "running" and (message := refresh_progress()):
-                            state["message"] = message
-                    if state["state"] == "idle":
-                        now = dt.datetime.now(SHANGHAI)
-                        day = now.date().isoformat()
-                        edition = archived_edition(day)
-                        if edition.get("provisional"):
-                            state.update(state="provisional", day=day, message="收盘初版已发布，等待 BaoStock 复核")
-                            if auto_refresh and now.time() < dt.time(17, 30):
-                                state["nextRetry"] = now.replace(hour=17, minute=30, second=0, microsecond=0).isoformat()
-                    return self.out(state)
+                    return self.out(refresh.status())
                 if route.path == "/catalyst":
                     requested = parse_qs(route.query).get("day", [""])[0]
                     now = dt.datetime.now(SHANGHAI)
@@ -303,7 +181,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                 if not isinstance(body, dict):
                     raise ValueError
                 if self.path == "/refresh":
-                    payload, status = start_refresh()
+                    payload, status = refresh.start()
                     return self.out(payload, status=status)
                 if self.path == "/watch-adjustment":
                     target, code, action = (body.get(key) for key in ("day", "code", "action"))
@@ -390,7 +268,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
     server.demand_executor = demand_worker
     server.stop_schedule = stop_schedule
     if auto_refresh:
-        Thread(target=schedule_refresh, name="close-schedule", daemon=True).start()
+        Thread(target=refresh.schedule, name="close-schedule", daemon=True).start()
     if auto_catalyst:
         server.catalyst_scheduler = Thread(target=catalyst_schedule.serve, name="catalyst-schedule",
                                            args=(db_path, stop_schedule, lambda: read_excluded_codes(EXCLUDED_STOCKS)),

@@ -2,6 +2,9 @@ let watchSector = '';
 let watchRole = '';
 let adjustingWatch = false;
 const watchSectors = $('watch-sectors');
+const roleOf = stock => stock.primaryRole || stock.tags[0]?.role;
+const watchLabels = pool => new Map(pool.sectors.map(sector =>
+  [sector.key, sector.kind === 'industry' ? cleanIndustry(sector.name) : sector.name]));
 
 function renderWatch(session) {
   const pool = session?.observation;
@@ -14,8 +17,7 @@ function renderWatch(session) {
   $('watch-adjust-heading').hidden = !served;
   if (!pool) return;
 
-  const labels = new Map(pool.sectors.map(sector => [sector.key, sector.kind === 'industry' ? cleanIndustry(sector.name) : sector.name]));
-  const roleOf = stock => stock.primaryRole || stock.tags[0]?.role;
+  const labels = watchLabels(pool);
   const roles = pool.roles || [...new Set(pool.stocks.map(roleOf))].filter(Boolean);
   $('watch-roles').innerHTML = ['',...roles].map(role=>'<button type="button" data-watch-role="'+esc(role)+
     '" aria-pressed="'+(role===watchRole)+'"><strong>'+esc(role||'全部分组')+'</strong><small>'+
@@ -30,8 +32,17 @@ function renderWatch(session) {
   if (focused !== undefined) [...watchSectors.children].find(button => button.dataset.watchSector === focused)?.focus({preventScroll:true});
   $('watch-issues').hidden = !pool.issues.length;
   $('watch-issues').querySelector('ul').innerHTML = pool.issues.map(issue => '<li>' + esc(issue) + '</li>').join('');
-  const rows = pool.stocks.filter(stock => (!watchRole || roleOf(stock)===watchRole) &&
-    (!watchSector || stock.tags.some(tag => tag.sector === watchSector)));
+  renderWatchRows(pool, labels);
+}
+
+function renderWatchRows(pool, labels = pool && watchLabels(pool)) {
+  if (!pool) return;
+  const term = $('watch-search').value.trim().toLowerCase(), sort = $('watch-sort').value;
+  const rows = pool.stocks.filter(stock => (!watchRole || roleOf(stock)===watchRole)
+    && (!watchSector || stock.tags.some(tag => tag.sector === watchSector))
+    && (!term || (stock.name + ' ' + stock.code).toLowerCase().includes(term)));
+  if (sort) rows.sort((a,b) => Number(Boolean(b.pinned))-Number(Boolean(a.pinned)) || compareNumbers(a[sort],b[sort]));
+  $('watch-count').textContent = '显示 ' + rows.length + ' / ' + pool.stocks.length + ' 只';
   $('watch-rows').innerHTML = rows.length ? rows.map(stock => {
     const tags = watchSector ? stock.tags.filter(tag => tag.sector === watchSector) : stock.tags;
     const name = esc(stock.name) + ' <span>' + esc(stock.code) + '</span>';
@@ -44,7 +55,7 @@ function renderWatch(session) {
     return '<tr><td>' + stockCell + '</td><td><div class="watch-tags">' + tags.map(tag => '<span class="watch-tag" data-role-label="' +
       esc(tag.role) + '">' + esc(tag.role) + (watchSector ? '' : ' · ' + esc(labels.get(tag.sector))) + '</span>').join('') +
       (stock.swapSurvivor ? '<span class="watch-tag">'+esc(stock.advance)+' 换手活口</span>' : '') +
-      '</div></td><td class="up">' + pct(stock.change) + '</td><td class="num">' + (stock.turnover == null ? '—' : stock.turnover.toFixed(2) + '%') +
+      '</div></td><td class="' + (stock.change > 0 ? 'up' : stock.change < 0 ? 'down' : '') + '">' + pct(stock.change) + '</td><td class="num">' + (stock.turnover == null ? '—' : stock.turnover.toFixed(2) + '%') +
       '</td><td class="num">' + (stock.activity == null ? '—' : stock.activity.toFixed(2) + '×') +
       '</td><td class="num">' + money(stock.amount) + '</td><td class="num">' +
       esc(stock.firstSeal || '—') + ' / ' + esc(stock.openTimes ?? '—') + (stock.minuteSealEstimate ? '（分钟估算）' : '') +
@@ -92,6 +103,14 @@ watchSectors.addEventListener('click', event => {
   const button = event.target.closest('[data-watch-sector]');
   if (!button) return;
   watchSector = button.dataset.watchSector;
+  renderWatch(selected());
+});
+
+$('watch-search').addEventListener('input', () => renderWatchRows(selected()?.observation));
+$('watch-sort').addEventListener('change', () => renderWatchRows(selected()?.observation));
+$('watch-clear').addEventListener('click', () => {
+  watchRole=''; watchSector='';
+  $('watch-search').value=''; $('watch-sort').value='';
   renderWatch(selected());
 });
 

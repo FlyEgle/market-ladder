@@ -17,7 +17,7 @@ from datetime import date
 from decimal import ROUND_HALF_UP
 from urllib.parse import urlsplit
 
-from market_ladder.feeds.market import decimal
+from market_ladder.feeds.market import decimal, market_board, risky_name
 from market_ladder.core.time_utils import SHANGHAI
 from market_ladder.feeds.eastmoney import BoundedSource
 from market_ladder.paths import CONFIG_DIR
@@ -245,22 +245,72 @@ def daily_seat_reports(rows, stamp):
     }
 
 
-def leaderboard(day, priority):
+DISCLOSURE_PENDING = "龙虎榜仍在分批披露，待补齐"
+SEAT_FETCH_LIMIT = 70
+
+
+def lhb_symbol(code):
+    return ("sh" if code.startswith("6") else "sz") + code
+
+
+def eligible_lhb(rows, excluded=(), *, market=None, blocked=()):
+    market = market or {}
+    return {code: entry for code, entry in rows.items()
+            if market_board(symbol := lhb_symbol(code)) and code not in excluded and symbol not in blocked
+            and not risky_name(market.get(symbol, {}).get("name") or entry.get("name"))}
+
+
+def archive_lhb(session, excluded):
+    market = session.get("marketQuotes") or session.get("observationQuotes", {})
+    blocked = {symbol for symbol, evidence in session.get("risk", {}).items() if evidence.get("excluded")}
+    return eligible_lhb(session.get("lhb", {}), excluded, market=market, blocked=blocked)
+
+
+def seat_coverage(rows):
+    checked = sum(bool(entry.get("seatChecked")) for entry in rows.values())
+    markets = {lhb_symbol(code)[:2] for code in rows}
+    return {"checked": checked, "expected": len(rows), "complete": markets == {"sh", "sz"} and checked == len(rows)}
+
+
+def merge_lhb(previous, current):
+    """Retain valid same-day evidence if a subsequent disclosure batch is partial."""
+    merged = dict(previous)
+    detail_fields = ("seatChecked", "institutionNet", "signals", "tags", "seatReports")
+    for code, entry in current.items():
+        old = previous.get(code, {})
+        reports = {item["reason"]: item for item in old.get("reports", [])}
+        reports.update((item["reason"], item) for item in entry.get("reports", []))
+        details = {field: old[field] for field in detail_fields if field in old} if not entry.get("seatChecked") and old.get("seatChecked") else {}
+        merged[code] = {**entry, **details, "reports": sorted(reports.values(),
+                        key=lambda row: (row["multiday"], -(row["amount"] or 0), row["reason"]))}
+    return merged
+
+
+def leaderboard(day, priority, *, excluded=(), market=None, previous=None):
     from adata.sentiment import alist
 
     stamp = day.isoformat()
     adapter = BoundedSource()
     styles = alias_styles()
+    previous = previous or {}
     try:
         with LIST_ADAPTER_LOCK, patch.object(alist, "requests", adapter):
             sdk = alist.AList()
             daily = sdk.list_a_list_daily(stamp).to_dict("records")
-            if not daily:
-                return {}, "龙虎榜日报暂缺"
             rows = daily_seat_reports(daily, stamp)
             if not rows:
                 return {}, "龙虎榜日报暂缺"
-            candidates = [code for code in dict.fromkeys(priority) if code in rows][:40]
+            eligible = eligible_lhb(rows, excluded, market=market)
+            ranked = dict.fromkeys([*priority, *eligible])
+            candidates = []
+            for code in ranked:
+                if code not in eligible:
+                    continue
+                old = previous.get(code, {})
+                reasons = {item["reason"] for item in rows[code]["reports"]}
+                known = {item["reason"] for item in old.get("seatReports", [])}
+                if not old.get("seatChecked") or not reasons <= known:
+                    candidates.append(code)
 
             def detail(code):
                 try:
@@ -270,10 +320,8 @@ def leaderboard(day, priority):
                     return code, rows[code]
 
             with ThreadPoolExecutor(max_workers=3) as workers:
-                rows.update(workers.map(detail, candidates))
-            verified = sum(row["seatChecked"] for row in rows.values())
-            notice = None if verified == len(candidates) else f"龙虎榜候选席位已核 {verified}/{len(candidates)}"
-            return rows, notice
+                rows.update(workers.map(detail, candidates[:SEAT_FETCH_LIMIT]))
+            return rows, None
     except (ValueError, KeyError, TypeError, AttributeError, RuntimeError, requests.RequestException) as error:
         LOG.warning("龙虎榜源不完整：%s", type(error).__name__)
         return {}, "龙虎榜日报暂缺"
