@@ -64,7 +64,13 @@
       <div id="board-selection" class="board-selection" hidden><div id="board-selection-label" aria-live="polite"></div><a href="#stocks">查看个股</a><button class="reset" id="clear-group">清除</button></div>
     </section>
     <section class="panel" id="ladder">
-      <div class="panel-head"><div><h2>连板天梯</h2><p class="panel-note">按收盘连板高度分组</p></div><button class="reset" id="clear-ladder" hidden>取消板位筛选</button></div>
+      <div class="panel-head">
+        <div><h2>连板天梯</h2><p class="panel-note" id="ladder-note" aria-live="polite">按收盘连板高度分组</p></div>
+        <div class="ladder-actions">
+          <button type="button" class="reset" id="clear-ladder" hidden>取消板位筛选</button>
+          <button type="button" class="reset" id="ladder-toggle" aria-expanded="false" aria-controls="ladder-list">全局展开</button>
+        </div>
+      </div>
       <div id="ladder-list" class="ladder-body"></div>
     </section>
   </div>

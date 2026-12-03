@@ -55,10 +55,11 @@ function load(...files) {
   const silent = () => {};
   const env = {
     $, data:[{date:'2026-12-01'}], esc:String, money:String, price:String, pct:String, value:String,
+    market:$('markets'), search:$('search'), sort:$('sort'),
     selected:() => ({}), cleanIndustry:String, metricNumber:String, served:false,
     localStorage:{getItem:silent,setItem:silent}, window:{}, performance, AbortSignal, URLSearchParams, URL,
     location:{reload:silent}, clearTimeout:silent, setTimeout:(call, delay) => { timers.push({call,delay}); },
-    document:{documentElement:{dataset:{}},addEventListener:silent}, ResizeObserver:class {observe(){}},
+    document:{documentElement:{dataset:{}},querySelector:$,addEventListener:silent}, ResizeObserver:class {observe(){}},
   };
   const context = vm.createContext(env);
   const run = code => vm.runInContext(code, context);
@@ -226,4 +227,43 @@ test('intraday markers use the same right-labelled minute as prices, volume and 
   assert.equal(slot('13:00:03'),781);
   assert.equal(slot('11:30:00'),690);
   assert.equal(slot('14:55:00'),895);
+});
+
+test('ladder global view shows all stocks and preserves compact filters and detail links', () => {
+  const {run,$,env} = load('overview.js');
+  const toggle = $('ladder-toggle'), panel = $('ladder'), list = $('ladder-list');
+  Object.defineProperty(panel, 'dataset', {value:{}});
+  const stocks = Array.from({length:12}, (_,i) => ({
+    symbol:'sh6000' + String(i).padStart(2,'0'), code:'6000' + String(i).padStart(2,'0'),
+    name:'示例'+i, streak:i===11 ? 3 : 1, groups:i===11 ? ['concept:乙'] : ['concept:甲'],
+    amount:1500, onePrice:false, firstSeal:'09:45', openTimes:0,
+  }));
+  env.state = {group:'concept:甲',level:1,ladderGlobal:false};
+  env.expanded = new Set();
+  env.levelName = String;
+  env.selected = () => ({date:'2026-12-03', stocks,groups:[]});
+  let opened;
+  env.openStockDetail = stock => { opened = stock.symbol; };
+  const visible = () => (list.innerHTML.match(/data-stock=/g) || []).length;
+
+  run('renderLadder(selected())');
+  assert.equal(visible(),9);
+  assert.match(list.innerHTML,/查看全部 11 只/);
+  assert.equal(toggle.getAttribute('aria-expanded'),'false');
+  toggle.listeners.click();
+  assert.equal(visible(),12);
+  assert.equal(panel.dataset.full,'true');
+  assert.equal(toggle.getAttribute('aria-expanded'),'true');
+  assert.match($('ladder-note').textContent,/全市场 · 2 个梯队 · 12 只/);
+  assert.doesNotMatch(list.innerHTML,/data-reveal/);
+  assert.ok(list.innerHTML.indexOf('示例11') < list.innerHTML.indexOf('示例0'));
+  const stockButton = {dataset:{stock:stocks[11].symbol},closest:() => null};
+  $('main').listeners.click({target:{closest:() => stockButton}});
+  assert.equal(opened,stocks[11].symbol);
+
+  toggle.listeners.click();
+  assert.equal(visible(),9);
+  assert.equal(env.state.group,'concept:甲');
+  assert.equal(env.state.level,1);
+  assert.equal($('clear-ladder').hidden,false);
 });

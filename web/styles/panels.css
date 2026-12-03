@@ -362,3 +362,18 @@ select {appearance:none;border:1px solid #d9e2ee;border-radius:7px;background-co
 
 .catalyst-panel th:last-child,.catalyst-panel td:last-child {white-space:nowrap}
 .catalyst-watch-status {padding:5px 16px;color:var(--quiet);font-size:13px}
+
+.ladder-actions {display:flex;justify-content:flex-end;flex-wrap:wrap;gap:6px}
+#ladder-toggle {white-space:nowrap}
+#ladder-toggle[aria-expanded="true"] {color:var(--red);border-color:var(--red)}
+#ladder-toggle:disabled {opacity:.55;cursor:default}
+.layout:has(#ladder[data-full="true"]) {grid-template-columns:minmax(0,1fr)}
+#ladder[data-full="true"] {grid-row:1;overflow:visible}
+#ladder[data-full="true"] .panel-head {background:var(--card);border-radius:8px 8px 0 0}
+#ladder[data-full="true"] .ladder-body {max-height:none;overflow:visible}
+#ladder[data-full="true"] .cards {grid-template-columns:repeat(auto-fill,minmax(min(100%,225px),1fr))}
+.ladder-code {font-size:11px;font-weight:500;color:var(--quiet);font-variant-numeric:tabular-nums}
+@media(max-width:500px) {
+  #ladder[data-full="true"] .level {grid-template-columns:minmax(0,1fr);gap:6px}
+  #ladder[data-full="true"] .level-title {display:flex;align-items:baseline;gap:6px}
+}

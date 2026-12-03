@@ -62,10 +62,10 @@ function renderBoards(session) {
   if (focusGroup) [...$('boards').children].find(button => button.dataset.group === focusGroup)?.focus({preventScroll:true});
 }
 
-function ladderRows(session) {
+function ladderRows(session, group) {
   const level = new Map();
   for (const row of session?.stocks || []) {
-    if (state.group && !row.groups.includes(state.group)) continue;
+    if (group && !row.groups.includes(group)) continue;
     if (!level.has(row.streak)) level.set(row.streak, []);
     level.get(row.streak).push(row);
   }
@@ -73,29 +73,48 @@ function ladderRows(session) {
 }
 
 function renderLadder(session) {
-  const levels = ladderRows(session);
+  const full = state.ladderGlobal;
+  const activeGroup = full ? '' : state.group;
+  const levels = ladderRows(session, activeGroup);
   const leaders = (session?.groups || []).filter(row => row.kind === 'concept');
-  $('clear-ladder').hidden = !state.level;
+  const toggle = $('ladder-toggle');
+  $('ladder').dataset.full = String(full);
+  toggle.setAttribute('aria-expanded', full);
+  toggle.textContent = full ? '收起全局' : '全局展开';
+  toggle.disabled = !full && !session?.stocks.length;
+  $('ladder-note').textContent = full
+    ? '全市场 · ' + levels.length + ' 个梯队 · ' + (session?.stocks.length || 0) + ' 只'
+    : '按收盘连板高度分组';
+  $('clear-ladder').hidden = full || !state.level;
   $('ladder-list').innerHTML = levels.length ? levels.map(([count, rows]) => {
-    const isOpen = expanded.has(count);
+    const isOpen = full || expanded.has(count);
     const visible = isOpen ? rows : rows.slice(0,9);
-    return '<div class="level"><button class="level-title" data-level="' + count + '" aria-pressed="' + (state.level === count) +
-      '" title="点击筛选这个板位"><strong>' + esc(levelName(count)) + '</strong><span>' + rows.length + ' 只</span></button><div class="cards">' +
+    const title = '<strong>' + esc(levelName(count)) + '</strong><span>' + rows.length + ' 只</span>';
+    const heading = full ? '<div class="level-title">' + title + '</div>' :
+      '<button class="level-title" data-level="' + count + '" aria-pressed="' + (state.level === count) +
+      '" title="点击筛选这个板位">' + title + '</button>';
+    return '<div class="level">' + heading + '<div class="cards">' +
       visible.map(row => {
-        const theme = leaders.find(group => group.key === state.group && row.groups.includes(group.key)) ||
+        const theme = leaders.find(group => group.key === activeGroup && row.groups.includes(group.key)) ||
                       leaders.find(group => group.pure && row.groups.includes(group.key)) ||
                       leaders.find(group => row.groups.includes(group.key));
         const seal = row.onePrice ? '一字' : '换手';
+        const ticker = full ? ' <span class="ladder-code">' + esc(row.code) + '</span>' : '';
         return '<button class="stock-card" data-stock="' + esc(row.symbol) + '"><span class="ladder-top"><b>' + esc(row.name) +
-          '</b><span class="badge">' + seal + '</span><em>' + money(row.amount) + '</em></span>' +
+          ticker + '</b><span class="badge">' + seal + '</span><em>' + money(row.amount) + '</em></span>' +
           '<span class="ladder-meta"><small title="' + esc(theme?.name || '') + '">' + esc(theme?.name || cleanIndustry(row.industry)) +
           '</small><span>' + esc(row.firstSeal || '首封待核') + '</span><span>' +
           (row.openTimes == null ? '炸板待核' : '炸 ' + row.openTimes) + '</span></span></button>';
       }).join('') +
-      (rows.length > 9 ? '<button class="reveal" data-reveal="' + count + '">' + (isOpen ? '收起' : '查看全部 ' + rows.length + ' 只') + '</button>' : '') +
+      (!full && rows.length > 9 ? '<button class="reveal" data-reveal="' + count + '">' + (isOpen ? '收起' : '查看全部 ' + rows.length + ' 只') + '</button>' : '') +
       '</div></div>';
   }).join('') : session ? '<div class="empty">当前筛选下没有已确认的涨停股。</div>' : pending;
 }
+
+$('ladder-toggle').addEventListener('click', () => {
+  state.ladderGlobal = !state.ladderGlobal;
+  renderLadder(selected());
+});
 
 function renderStocks(session) {
   const term = search.value.trim().toLowerCase();
@@ -141,7 +160,7 @@ function detail(symbol, feed, session = selected(), initialPeriod = 'intraday') 
 
 document.querySelector('main').addEventListener('click', (event) => {
   const button = event.target.closest('button');
-  if (!button) return;
+  if (!button || button.id === 'ladder-toggle') return;
   if (button.dataset.seatView || button.dataset.seatKey) return;
   if (button.closest('#watch,#sprite,#settings,#pulse') && !button.dataset.stock) return;
   const {kind, group, level, reveal, stock} = button.dataset;

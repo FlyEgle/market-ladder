@@ -2,7 +2,7 @@ const data = JSON.parse(document.getElementById('data').textContent);
 const served = document.documentElement.dataset.served === 'true';
 const $ = (id) => document.getElementById(id);
 const market = $('markets'), search = $('search'), sort = $('sort');
-let state = { day: data[0]?.date, kind:'concept', group:'', level:0 };
+let state = { day: data[0]?.date, kind:'concept', group:'', level:0, ladderGlobal:false };
 const expanded = new Set();
 const esc = (value) => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const value = (n) => typeof n === 'number' ? n.toLocaleString('zh-CN', {maximumFractionDigits:0}) : '—';
