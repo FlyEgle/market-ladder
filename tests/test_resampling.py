@@ -1,19 +1,22 @@
 import datetime as dt
 import tempfile
+from dataclasses import replace
 import unittest
 from contextlib import closing
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import market_data
-import sprite_feeds
-import stock_details
-from dragon import IndexQuote, IndexTape
-from market_data import SHANGHAI
-from sprite_signals import (MAX_GAP, SLOW, Bar, Snapshot, Tape, baseline, expected_cash,
+from market_ladder.feeds import market as market_data
+from market_ladder.feeds import history as minute_history, live as sprite_feeds
+from market_ladder.review import details as stock_details
+from market_ladder.sprite.resonance import IndexTape
+from market_ladder.feeds.market import SHANGHAI
+from market_ladder.sprite.engine import (MAX_GAP, SLOW, Tape, baseline, expected_cash,
                             window_cash)
-from sprite_store import open_store, write_bars, write_tick
-from workbench import merge_catalyst_detail, series
+from market_ladder.core.models import Bar, IndexQuote, Snapshot
+from market_ladder.sprite.store import open_store, write_bars, write_event, write_index, write_tick
+from market_ladder.workbench.details import merge_catalyst_detail
+from market_ladder.workbench.series import series
 
 DAY = dt.date(2026, 12, 3)
 KEY = DAY.isoformat()
@@ -172,7 +175,7 @@ class ArchiveAndChartTests(unittest.TestCase):
         response.json.return_value={"data":{SYMBOL:{"data":[{"date":"20261203","data":[
             "1129 10 900 900000","1130 10 1000 1000000","1300 10.5 1100 1105000",
             "1301 10.2 1200 1207000","1302 10.2 1300 1309000"]}]}}}
-        bars=dict((bar.slot,bar) for _,bar in sprite_feeds.tencent_history(http,SYMBOL))
+        bars=dict((bar.slot,bar) for _,bar in minute_history.tencent_history(http,SYMBOL))
         self.assertNotIn(780,bars)
         self.assertEqual((bars[781].amount,bars[781].shares,bars[781].high),(207000,20000,10.5))
         self.assertEqual(bars[782].amount,102000)
@@ -195,6 +198,64 @@ class ArchiveAndChartTests(unittest.TestCase):
                 write_bars(db,SYMBOL,1,[(KEY,Bar(601,10,10,10,10,1500000,150000,"腾讯快照"))])
             self.assertIsNone(series(db,KEY,SYMBOL,[],now=first+10)["openMinute"])
             self.assertEqual(series(db,KEY,SYMBOL,[],now=first+10)["minute"][-1][-1],1500000)
+
+    def test_latest_quote_index_and_marker_share_right_slot_with_open_bar(self):
+        with closing(open_store(":memory:")) as db, db:
+            start = at(10, 5)
+            monitor = tape()
+            previous = None
+            for seconds, amount, price in ((-3, 10e6, 10), (1, 10e6, 10), (4, 12e6, 10.4), (7, 12e6, 10.4)):
+                quote = point(start + seconds, amount=amount, price=price)
+                monitor.ingest(quote)
+                write_tick(db, KEY, quote, previous=previous)
+                previous = quote
+            write_index(db, KEY, IndexQuote(start + 7, 101, 1e6, 100, "腾讯"))
+            write_event(db, KEY, {"symbol": SYMBOL, "kind": "扫板冲板", "time": start + 7})
+            response = series(db, KEY, SYMBOL, [("1005", 10.01, 10, 100)], now=start + 8,
+                              live_minute=monitor.open_minutes()[SYMBOL])
+            self.assertEqual(response["minute"][0][:2], [605, 10.01])
+            self.assertEqual([row[0] for row in response["ticks"]], [605, 606])
+            self.assertEqual(response["ticks"][-1][:2], [606, 10.4])
+            self.assertEqual(response["index"][0][0], 606)
+            self.assertEqual(response["openMinute"]["slot"], 606)
+            self.assertEqual(response["openMinute"]["amount"], 2e6)
+            self.assertEqual(response["events"][0]["time"], start + 7)
+
+    def test_silent_polling_keeps_zero_bars_and_latest_open_minute_despite_sparse_sqlite(self):
+        with closing(open_store(":memory:")) as db, db:
+            start = at(10, 0)
+            monitor = tape()
+            previous = None
+            bars = []
+            for seconds in range(0, 181, 3):
+                quote = point(start + seconds)
+                bar, _ = monitor.ingest(quote)
+                if bar:
+                    bars.append(bar)
+                write_tick(db, KEY, quote, previous=previous)
+                previous = quote
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sprite_ticks").fetchone()[0], 4)
+            self.assertEqual([(bar.slot, bar.amount) for bar in bars], [(601, 0), (602, 0), (603, 0)])
+            silent = point(start + 195)
+            for seconds in (183, 186, 189, 192, 195):
+                monitor.ingest(point(start + seconds))
+            self.assertIsNone(series(db, KEY, SYMBOL, [], now=silent.sample_time)["openMinute"])
+            live = series(db, KEY, SYMBOL, [], now=silent.sample_time, live_minute=monitor.open_minutes()[SYMBOL])
+            self.assertEqual(live["openMinute"], {"slot": 604, "price": 10., "vwap": 10., "amount": 0})
+
+    def test_tick_write_uses_each_market_field_and_boundary(self):
+        with closing(open_store(":memory:")) as db, db:
+            stamp = at(10, 4, 48)
+            quote = point(stamp)
+            self.assertTrue(write_tick(db, KEY, quote))
+            for index, update in enumerate(({"price": 10.1}, {"amount": 11e6}, {"shares": 1100000},
+                                            {"source": "通达信"}), start=1):
+                new = replace(quote, timestamp=stamp + index*2, **update)
+                self.assertTrue(write_tick(db, KEY, new, previous=quote))
+                quote = new
+            self.assertFalse(write_tick(db, KEY, replace(quote, timestamp=stamp+9), previous=quote))
+            self.assertTrue(write_tick(db, KEY, replace(quote, timestamp=stamp+12), previous=quote))
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sprite_ticks").fetchone()[0], 6)
 
     def test_existing_tick_archives_keep_legacy_timestamps_when_adding_observation_columns(self):
         import sqlite3

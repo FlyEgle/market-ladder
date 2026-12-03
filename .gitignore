@@ -4,3 +4,8 @@
 /.refresh-lock/
 __pycache__/
 .DS_Store
+*.pyc
+*.egg-info/
+/build/
+/dist/
+.pytest_cache/

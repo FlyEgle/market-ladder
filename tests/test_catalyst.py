@@ -9,14 +9,15 @@ from decimal import Decimal as D
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-import catalyst as c
-import catalyst_funnel as f
-import catalyst_schedule as schedule
-import catalyst_sources as sources
-from db_config import connect_sqlite
-from market_data import SHANGHAI, quote_records
-from observation import read_pool
-from workbench import merge_catalyst_detail
+from market_ladder.catalyst import parsers, pipeline as c, results, session, store
+from market_ladder.catalyst import funnel as f
+from market_ladder.catalyst import scheduler as schedule
+from market_ladder.feeds import disclosures as sources
+from market_ladder.core.db import connect_sqlite, initialize
+from market_ladder.paths import ROOT
+from market_ladder.feeds.market import SHANGHAI, quote_records
+from market_ladder.watch.adjustments import read_pool
+from market_ladder.workbench.details import merge_catalyst_detail
 
 DAY = dt.date(2026, 12, 3)
 PRIOR = DAY - dt.timedelta(days=1)
@@ -55,7 +56,7 @@ class StartupTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             # The valid argument set reaches SQLite and fails here because the DB parent is missing.
             # It requires no loopback socket, public request or real archive.
-            command = [sys.executable, str(root/"sprite.py"), "serve", "--catalyst-shadow", "--port", "8767",
+            command = [sys.executable, "-m", "market_ladder", "serve", "--catalyst-shadow", "--port", "8767",
                        "--db", str(Path(folder)/"missing"/"test.sqlite3")]
             valid = subprocess.run(command, capture_output=True, text=True, timeout=3)
             pinned = subprocess.run([*command,"--day",TARGET], capture_output=True, text=True, timeout=3)
@@ -137,29 +138,29 @@ class SourceTests(unittest.TestCase):
 
 class EligibilityTests(unittest.TestCase):
     def test_framework_and_contract_without_explicit_amount_do_not_qualify(self):
-        self.assertIsNone(c.announcement_kind("签订重大合同暨战略框架协议"))
-        self.assertIsNone(c.announcement_kind("关于被确定为第一中标候选人的公告"))
-        kind = c.announcement_kind("关于签订重大合同的公告")
-        self.assertIsNone(c.verify(kind, "重大合同", "合同金额涉及商业秘密不予披露。其他资产收入120亿元。"))
-        result = c.verify(kind, "重大合同", "合同金额：人民币585,600,000元（含税）。")
+        self.assertIsNone(parsers.announcement_kind("签订重大合同暨战略框架协议"))
+        self.assertIsNone(parsers.announcement_kind("关于被确定为第一中标候选人的公告"))
+        kind = parsers.announcement_kind("关于签订重大合同的公告")
+        self.assertIsNone(parsers.verify(kind, "重大合同", "合同金额涉及商业秘密不予披露。其他资产收入120亿元。"))
+        result = parsers.verify(kind, "重大合同", "合同金额：人民币585,600,000元（含税）。")
         self.assertEqual(result["yuan"], 585_600_000)
-        self.assertIsNone(c.verify(kind, "中标公告", "中标金额：900万元。"))
-        self.assertEqual(c.verify(kind, "中标公告", "中标金额：1.1亿元。")["yuan"], 110_000_000)
+        self.assertIsNone(parsers.verify(kind, "中标公告", "中标金额：900万元。"))
+        self.assertEqual(parsers.verify(kind, "中标公告", "中标金额：1.1亿元。")["yuan"], 110_000_000)
 
     def test_forecast_compares_current_floor_with_previous_ceiling_and_shared_units(self):
-        kind = c.announcement_kind("2026 年业绩预告修正公告")
+        kind = parsers.announcement_kind("2026 年业绩预告修正公告")
         fail = "前次预计归母净利润8,000至10,000万元。修正后预计归母净利润11,900至16,000万元。"
         good = "原预计归属于上市公司股东的净利润8,000万元至10,000万元。本次预计归母净利润12,000至13,000万元。"
-        self.assertIsNone(c.verify(kind, "业绩预告", fail))
-        self.assertIsNone(c.verify(kind, "业绩预告", "本次预计归母净利润13亿元，同比增长300%。"))
-        self.assertIsNone(c.verify(kind, "业绩预告", good.replace("12,000至13,000","不超过13,000")))
-        self.assertIn("20.0%", c.verify(kind, "业绩预告", good)["note"])
+        self.assertIsNone(parsers.verify(kind, "业绩预告", fail))
+        self.assertIsNone(parsers.verify(kind, "业绩预告", "本次预计归母净利润13亿元，同比增长300%。"))
+        self.assertIsNone(parsers.verify(kind, "业绩预告", good.replace("12,000至13,000","不超过13,000")))
+        self.assertIn("20.0%", parsers.verify(kind, "业绩预告", good)["note"])
 
     def test_first_earnings_requires_positive_both_metrics_and_conservative_floor(self):
         title = "2026 年度业绩预告"
         body = ("归属于上市公司股东的净利润：盈利 3,000 到 4,000 万元，"
                 "比上年同期增长 50% 至 72%。扣除非经常性损益后的净利润：盈利 800 万元。")
-        proof = c.verify("业绩超预期", title, body)
+        proof = parsers.verify("业绩超预期", title, body)
         self.assertEqual((proof["profitFloor"], proof["adjustedProfitFloor"], proof["yoyFloor"]),
                          (30_000_000, 8_000_000, 50))
         for edited in (body.replace("3,000 到", "2,999 到"), body.replace("50% 至", "49% 至"),
@@ -167,8 +168,8 @@ class EligibilityTests(unittest.TestCase):
                        body.replace("盈利 3,000 到 4,000", "不超过 4,000"),
                        body.replace("比上年同期增长", "去年同比下降")):
             with self.subTest(edited=edited):
-                self.assertIsNone(c.verify("业绩超预期", title, edited))
-        self.assertIsNone(c.verify("业绩超预期", title+"修正公告", body))
+                self.assertIsNone(parsers.verify("业绩超预期", title, edited))
+        self.assertIsNone(parsers.verify("业绩超预期", title+"修正公告", body))
 
     def test_first_brief_table_and_turnaround_have_separate_checks(self):
         report = """单位：人民币元
@@ -176,12 +177,12 @@ class EligibilityTests(unittest.TestCase):
 归属于上市公司股东的净利润 30,000,000 18,000,000 66.67
 归属于上市公司股东的扣除非经常性损益的净利润 7,000,000 5,000,000 40.00
 """
-        self.assertEqual(c.verify("业绩超预期","业绩快报",report)["yoyFloor"],66.67)
-        self.assertIsNone(c.verify("业绩超预期","业绩快报",report.replace("66.67","166.67")))
+        self.assertEqual(parsers.verify("业绩超预期","业绩快报",report)["yoyFloor"],66.67)
+        self.assertIsNone(parsers.verify("业绩超预期","业绩快报",report.replace("66.67","166.67")))
         turnaround = ("预计实现扭亏为盈。归母净利润：5,000—5,500万元，上年同期亏损6,000万元。"
                       "扣非归母净利润：1,000万元。")
-        self.assertTrue(c.verify("业绩超预期","业绩预告",turnaround)["turnaround"])
-        self.assertIsNone(c.verify("业绩超预期","业绩预告",turnaround.replace("5,000","4,999",1)))
+        self.assertTrue(parsers.verify("业绩超预期","业绩预告",turnaround)["turnaround"])
+        self.assertIsNone(parsers.verify("业绩超预期","业绩预告",turnaround.replace("5,000","4,999",1)))
 
     def test_first_forecast_pdf_with_wrapped_labels_and_units_in_table_header(self):
         preview = """2025 年度业绩预告
@@ -202,33 +203,33 @@ class EligibilityTests(unittest.TestCase):
 二、与会计师事务所沟通情况
 归属于上市公司股东的净利润受到影响，涉及成本约 5,000 万元。
 """
-        proof = c.verify("业绩超预期", "年度业绩预告", preview)
+        proof = parsers.verify("业绩超预期", "年度业绩预告", preview)
         self.assertEqual((proof["profitFloor"],proof["adjustedProfitFloor"],proof["yoyFloor"]),
                          (400_000_000,350_000_000,70.79))
-        self.assertIsNone(c.verify("业绩超预期", "年度业绩预告", preview.replace("35,000 ～ 45,000","-45,000 ～ -35,000")))
+        self.assertIsNone(parsers.verify("业绩超预期", "年度业绩预告", preview.replace("35,000 ～ 45,000","-45,000 ～ -35,000")))
 
     def test_capital_events_need_completion_and_minimum_size(self):
-        self.assertIsNone(c.announcement_kind("控股股东增持股份公告"))
-        kind = c.announcement_kind("实际控制人增持股份公告")
-        self.assertIsNone(c.verify(kind, "股东增持公告", "拟增持金额5000万元。"))
-        self.assertIsNotNone(c.verify(kind, "股东增持公告", "控股股东已实施，实际增持金额5000万元。"))
-        repurchase = c.announcement_kind("关于回购股份并注销的公告")
-        self.assertIsNone(c.verify(repurchase, "回购注销", "实施完成，回购金额9000万元。"))
-        merger = c.announcement_kind("关于控股股东控制权变更的公告")
-        self.assertIsNone(c.verify(merger, "控制权变更","已达成框架意向，尚需完成过户。"))
-        self.assertIsNotNone(c.verify(merger, "控制权变更","过户登记已办理完成，实际控制人正式变更。"))
+        self.assertIsNone(parsers.announcement_kind("控股股东增持股份公告"))
+        kind = parsers.announcement_kind("实际控制人增持股份公告")
+        self.assertIsNone(parsers.verify(kind, "股东增持公告", "拟增持金额5000万元。"))
+        self.assertIsNotNone(parsers.verify(kind, "股东增持公告", "控股股东已实施，实际增持金额5000万元。"))
+        repurchase = parsers.announcement_kind("关于回购股份并注销的公告")
+        self.assertIsNone(parsers.verify(repurchase, "回购注销", "实施完成，回购金额9000万元。"))
+        merger = parsers.announcement_kind("关于控股股东控制权变更的公告")
+        self.assertIsNone(parsers.verify(merger, "控制权变更","已达成框架意向，尚需完成过户。"))
+        self.assertIsNotNone(parsers.verify(merger, "控制权变更","过户登记已办理完成，实际控制人正式变更。"))
 
     def test_history_uses_recent_valid_samples_preclose_and_suspensions(self):
         dates = [str(number) for number in range(20)]
         typical = {date:{"tradestatus":"1","isST":"0","amount":"180000000","close":"10","preclose":"10"} for date in dates}
         typical.update({"15":{"tradestatus":"0"}, "18":{**typical["18"],"close":"11"},
                         "19":{**typical["19"],"close":"10.6"}})
-        inputs = c.historical_inputs(typical, dates)
+        inputs = f.historical_inputs(typical, dates)
         self.assertEqual((inputs["amountSamples"],inputs["typical"]), (19,180_000_000))
         self.assertAlmostEqual(inputs["runup"], 16.6)
-        self.assertIsNone(c.historical_inputs({**typical,"19":{**typical["19"],"isST":"1"}}, dates))
-        self.assertIsNone(c.historical_inputs({key:typical[key] for key in dates[9:]}, dates))
-        self.assertIsNone(c.historical_inputs({key:item for key,item in typical.items() if key!="15"}, dates)["runup"])
+        self.assertIsNone(f.historical_inputs({**typical,"19":{**typical["19"],"isST":"1"}}, dates))
+        self.assertIsNone(f.historical_inputs({key:typical[key] for key in dates[9:]}, dates))
+        self.assertIsNone(f.historical_inputs({key:item for key,item in typical.items() if key!="15"}, dates)["runup"])
 
     def test_mapping_uses_exact_archived_topics_and_keeps_only_structural_cores(self):
         strong, peripheral = "sz000158", "sh600001"
@@ -311,27 +312,23 @@ class ArchiveTests(unittest.TestCase):
         self.path = Path(folder.name) / "market.sqlite3"
         self.db = connect_sqlite(self.path)
         self.addCleanup(self.db.close)
-        c.init(self.db)
+        initialize(self.db)
 
     def prepare(self, rows, *, phase="0915", stamp=None, status="ok"):
         with self.db:
-            c.write_scan(self.db, TARGET, phase, "system", {"state":status,"rows":rows}, stamp or at(9,18))
+            store.write_scan(self.db, TARGET, phase, "system", {"state":status,"rows":rows}, stamp or at(9,18))
 
     def test_first_seen_is_not_replaced_by_later_source_batch(self):
         original = event()
         second = {**original, "seen":at(9,35).isoformat(),"title":"更正"}
         with self.db:
-            c.store_event(self.db, original)
-            c.store_event(self.db, second)
-        stored = c.cached_event(self.db, original)
+            store.store_event(self.db, original)
+            store.store_event(self.db, second)
+        stored = store.cached_event(self.db, original)
         self.assertEqual(stored["seen"], original["seen"])
         self.assertEqual(stored["title"], "更正")
 
     def test_lock_is_bounded_idempotent_ignores_late_events_and_preserves_original_pool(self):
-        self.db.executescript("""CREATE TABLE observation_pool (
-            source_day TEXT PRIMARY KEY,target_day TEXT UNIQUE,payload TEXT);
-            CREATE TABLE watch_adjustment (
-            target_day TEXT,symbol TEXT,action TEXT,payload TEXT,PRIMARY KEY(target_day,symbol));""")
         originals = [{"symbol":f"sh{600000+i}","code":str(600000+i),"tags":[]} for i in range(40)]
         with self.db:
             self.db.execute("INSERT INTO observation_pool VALUES (?,?,?)",
@@ -343,15 +340,15 @@ class ArchiveTests(unittest.TestCase):
         self.prepare(rows)
         before = read_pool(self.db,set(),target=TARGET)
         with closing(connect_sqlite(self.path)) as second:
-            self.assertIsNone(c.lock_pool(second, DAY, at(9,19,59), set()))
-            self.assertEqual(c.lock_pool(second, DAY, at(9,20), set())["state"],"locked")
-            self.assertEqual(c.lock_pool(second, DAY, at(9,21), set())["state"],"locked")
-        result = c.report(self.db,TARGET,set())
+            self.assertIsNone(session.lock_pool(second, DAY, at(9,19,59), set()))
+            self.assertEqual(session.lock_pool(second, DAY, at(9,20), set())["state"],"locked")
+            self.assertEqual(session.lock_pool(second, DAY, at(9,21), set())["state"],"locked")
+        result = results.report(self.db,TARGET,set())
         self.assertEqual(len(result["rows"]),6)
         self.assertEqual(result["metrics"]["new"],4)
         self.assertNotIn("sh600061",{item["symbol"] for item in result["rows"]})
         self.assertEqual(before,read_pool(self.db,set(),target=TARGET))
-        self.assertFalse(c.known_table(self.db,"sprite_alert_jobs"))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM sprite_alert_jobs").fetchone()[0], 0)
 
     def test_late_lock_recovers_only_earlier_draft_and_records_auction_gap(self):
         early = stock()
@@ -360,23 +357,23 @@ class ArchiveTests(unittest.TestCase):
         self.prepare([early,unseen,embargoed],phase="evening",stamp=at(21,30,day=PRIOR))
         self.prepare([stock("sh600092")],stamp=at(9,20))
         with self.db:
-            c.write_scan(self.db,TARGET,"lock","system",{"state":"missed","originalCount":40},at(9,27))
-        locked = c.lock_pool(self.db,DAY,at(10,30),set())
+            store.write_scan(self.db,TARGET,"lock","system",{"state":"missed","originalCount":40},at(9,27))
+        locked = session.lock_pool(self.db,DAY,at(10,30),set())
         self.assertEqual(locked["state"],"locked")
         self.assertTrue(locked["recovered"])
-        self.assertEqual(c.lock_pool(self.db,DAY,at(22,0),set()),locked)
-        self.assertEqual([item["symbol"] for item in c.candidates(self.db,TARGET)],[SYMBOL])
-        report = c.report(self.db,TARGET,set())
+        self.assertEqual(session.lock_pool(self.db,DAY,at(22,0),set()),locked)
+        self.assertEqual([item["symbol"] for item in store.candidates(self.db,TARGET)],[SYMBOL])
+        report = results.report(self.db,TARGET,set())
         self.assertEqual(report["auctionState"],"missed")
         self.assertEqual(report["metrics"]["missing"],1)
         self.assertIsNone(report["metrics"]["new"])
 
     def test_detail_lookup_and_merges_new_chart_with_archived_announcements(self):
-        self.assertIsNone(c.detail_candidate(self.db,TARGET,SYMBOL))
+        self.assertIsNone(results.detail_candidate(self.db,TARGET,SYMBOL))
         self.prepare([stock()])
-        self.assertEqual(c.detail_candidate(self.db,TARGET,SYMBOL)["symbol"],SYMBOL)
-        c.lock_pool(self.db,DAY,at(9,20),set())
-        row = c.detail_candidate(self.db,TARGET,SYMBOL)
+        self.assertEqual(results.detail_candidate(self.db,TARGET,SYMBOL)["symbol"],SYMBOL)
+        session.lock_pool(self.db,DAY,at(9,20),set())
+        row = results.detail_candidate(self.db,TARGET,SYMBOL)
         notice = {"title":"已有","url":"https://static.cninfo.com.cn/notice.pdf","date":TARGET}
         daily = [["2026-12-02",10,11,9,10.5,100000]]
         merged = merge_catalyst_detail({"announcements":[notice]}, {"day":daily,"intraday":[["0930",10,10,3]]}, row)
@@ -387,9 +384,9 @@ class ArchiveTests(unittest.TestCase):
 
     def test_late_lock_before_open_still_schedules_auction(self):
         self.prepare([stock()],phase="0850",stamp=at(8,52))
-        self.assertEqual(c.lock_pool(self.db,DAY,at(9,27),set())["state"],"locked")
+        self.assertEqual(session.lock_pool(self.db,DAY,at(9,27),set())["state"],"locked")
         self.assertIn(("auction","auction",12),list(schedule.scheduled(self.db,at(9,27))))
-        self.assertIsNone(c.report(self.db,TARGET,set())["auctionState"])
+        self.assertIsNone(results.report(self.db,TARGET,set())["auctionState"])
 
     def test_pdf_priority_and_budget_and_old_earnings_rejection(self):
         low = [{**event(str(i+10)),"title":"中标公告","url":f"https://static.cninfo.com.cn/{i}.pdf"}
@@ -400,7 +397,7 @@ class ArchiveTests(unittest.TestCase):
         prior = {**forecast,"checked":True}
         prior.pop("proof")
         with self.db:
-            c.store_event(self.db,prior)
+            store.store_event(self.db,prior)
         for item in low+[forecast,deal,hard]:
             item.pop("proof")
         with patch.object(c,"clock",return_value=at(9,5)), patch.object(c,"Feed") as cls, \
@@ -410,33 +407,33 @@ class ArchiveTests(unittest.TestCase):
         calls = [call.args[1] for call in fetch.call_args_list]
         self.assertEqual(calls[:3],[deal["url"],forecast["url"],hard["url"]])
         self.assertEqual(len(calls),28)
-        self.assertEqual(c.cached_event(self.db,forecast)["proofVersion"],2)
+        self.assertEqual(store.cached_event(self.db,forecast)["proofVersion"],2)
 
     def test_nontrading_day_has_no_pool_or_automation(self):
         with self.db:
-            c.write_scan(self.db, TARGET,"0915","system",{"state":"closed"},at(9,15))
-        self.assertIsNone(c.lock_pool(self.db,DAY,at(9,20),set()))
+            store.write_scan(self.db, TARGET,"0915","system",{"state":"closed"},at(9,15))
+        self.assertIsNone(session.lock_pool(self.db,DAY,at(9,20),set()))
         self.assertNotIn(("scan","0915",150),list(schedule.scheduled(self.db,at(9,17))))
-        self.assertIsNone(c.report(self.db,TARGET,set())["lock"])
+        self.assertIsNone(results.report(self.db,TARGET,set())["lock"])
 
     def test_auction_rejects_stale_quotes_and_uses_amount_and_auction_open(self):
-        self.assertEqual(c.auction_result(stock(),quote(),DAY)["status"],"passed")
-        self.assertEqual(c.auction_result(stock(),quote(amount=D(14_999_999)),DAY)["status"],"watch")
-        self.assertEqual(c.auction_result(stock(typical=500_000_000),quote(),DAY)["status"],"watch")
-        self.assertEqual(c.auction_result(stock(),quote(close=D(10),open=D(10),amount=D(200)),DAY)["status"],"rejected")
-        self.assertEqual(c.auction_result(stock(),quote(name="ST示例"),DAY)["status"],"risk")
-        self.assertEqual(c.auction_result(stock(),quote(open=D(0)),DAY)["status"],"passed")
-        no_match = c.auction_result(stock(),quote(open=D(0),amount=D(0)),DAY)
+        self.assertEqual(session.auction_result(stock(),quote(),DAY)["status"],"passed")
+        self.assertEqual(session.auction_result(stock(),quote(amount=D(14_999_999)),DAY)["status"],"watch")
+        self.assertEqual(session.auction_result(stock(typical=500_000_000),quote(),DAY)["status"],"watch")
+        self.assertEqual(session.auction_result(stock(),quote(close=D(10),open=D(10),amount=D(200)),DAY)["status"],"rejected")
+        self.assertEqual(session.auction_result(stock(),quote(name="ST示例"),DAY)["status"],"risk")
+        self.assertEqual(session.auction_result(stock(),quote(open=D(0)),DAY)["status"],"passed")
+        no_match = session.auction_result(stock(),quote(open=D(0),amount=D(0)),DAY)
         self.assertEqual(no_match["status"],"no-match")
-        self.assertFalse(c.usable(stock(auction=no_match)))
+        self.assertFalse(results.usable(stock(auction=no_match)))
         for invalid in (quote(stamp="20261203092459"),quote(stamp="20261203093000"),
                         quote(stamp="20261202092510"),quote(open=D("10.39"))):
-            self.assertIsNone(c.auction_result(stock(),invalid,DAY))
+            self.assertIsNone(session.auction_result(stock(),invalid,DAY))
 
     def test_market_depth_distinguishes_locked_and_unverified_limit_quotes(self):
         limit = quote(close=D(11),open=D(11),bid=D(11),bidLots=D(150000),ask=D(0),askLots=D(0))
-        self.assertEqual(c.auction_result(stock(),limit,DAY)["status"],"sealed")
-        self.assertEqual(c.auction_result(stock(),{**limit,"ask":None},DAY)["status"],"at-limit")
+        self.assertEqual(session.auction_result(stock(),limit,DAY)["status"],"sealed")
+        self.assertEqual(session.auction_result(stock(),{**limit,"ask":None},DAY)["status"],"at-limit")
         fields = ["0"]*50
         fields[2],fields[19],fields[20],fields[30] = "600000","10.41","720","20261203092510"
         row = dict(quote_records(('v_sh600000="'+'~'.join(fields)+'";').encode()))[SYMBOL]
@@ -444,33 +441,33 @@ class ArchiveTests(unittest.TestCase):
 
     def test_rate_limit_cooldown_survives_restart_and_stops_auction_retries(self):
         self.prepare([stock()])
-        c.lock_pool(self.db,DAY,at(9,20),set())
+        session.lock_pool(self.db,DAY,at(9,20),set())
         with patch.object(sources,"clock",return_value=at(9,25,20)):
             error=sources.Restricted("HTTP 429","1800")
-        with patch.object(c,"clock",return_value=at(9,25,20)), patch.object(c,"auction_quotes",side_effect=error) as feed:
-            c.auction(self.db,DAY)
-            c.auction(self.db,DAY)
+        with patch.object(session,"clock",return_value=at(9,25,20)), patch.object(session,"auction_quotes",side_effect=error) as feed:
+            session.auction(self.db,DAY)
+            session.auction(self.db,DAY)
         self.assertEqual(feed.call_count,1)
         with closing(connect_sqlite(self.path)) as reader:
-            self.assertEqual(c.paused_until(reader,"auction",at(9,25,40)),at(9,55,20).isoformat())
+            self.assertEqual(store.paused_until(reader,"auction",at(9,25,40)),at(9,55,20).isoformat())
             self.assertNotIn(("auction","auction",12),list(schedule.scheduled(reader,at(9,25,40))))
 
     def test_auction_retry_saved_before_open_and_risk_scans_never_add_symbols(self):
         self.prepare([stock(),stock("sh600001")])
-        c.lock_pool(self.db,DAY,at(9,20),set())
-        with patch.object(c,"clock",side_effect=[at(9,29,57),at(9,29,57),at(9,30)]), patch.object(c,"auction_quotes",return_value={SYMBOL:quote()}):
-            c.auction(self.db,DAY)
-        self.assertFalse(any(item.get("auction") for item in c.candidates(self.db,TARGET)))
-        with patch.object(c,"clock",return_value=at(9,25,18)), patch.object(c,"auction_quotes",
+        session.lock_pool(self.db,DAY,at(9,20),set())
+        with patch.object(session,"clock",side_effect=[at(9,29,57),at(9,29,57),at(9,30)]), patch.object(session,"auction_quotes",return_value={SYMBOL:quote()}):
+            session.auction(self.db,DAY)
+        self.assertFalse(any(item.get("auction") for item in store.candidates(self.db,TARGET)))
+        with patch.object(session,"clock",return_value=at(9,25,18)), patch.object(session,"auction_quotes",
                 side_effect=[{SYMBOL:quote()},{"sh600001":quote()}]) as feed:
-            c.auction(self.db,DAY)
-            c.auction(self.db,DAY)
+            session.auction(self.db,DAY)
+            session.auction(self.db,DAY)
         self.assertEqual(feed.call_args.args[0],["sh600001"])
         disclosure = {**event(), "title":"关于取消中标的公告"}
         other = {**event("2", "sh600009"), "title":"关于签订重大合同的公告"}
-        with patch.object(c,"cninfo",return_value=([disclosure,other],{"state":"ok","count":2})):
-            c.monitor_risks(self.db,DAY,"risk1000")
-        rows = {item["symbol"]:item for item in c.candidates(self.db,TARGET)}
+        with patch.object(session,"cninfo",return_value=([disclosure,other],{"state":"ok","count":2})):
+            session.monitor_risks(self.db,DAY,"risk1000")
+        rows = {item["symbol"]:item for item in store.candidates(self.db,TARGET)}
         self.assertEqual(len(rows),2)
         self.assertEqual(rows[SYMBOL]["risk"]["title"], disclosure["title"])
         self.assertEqual(rows[SYMBOL]["auction"]["status"],"passed")
@@ -493,27 +490,27 @@ class ArchiveTests(unittest.TestCase):
                 patch.object(c,"day_history",return_value=bars):
             c.scan(self.db, DAY, "0915", set())
         self.assertEqual(cninfo.call_args.args,(PRIOR,DAY))
-        self.assertEqual(c.state(self.db,TARGET,"0915")["state"],"partial")
-        self.assertEqual(c.state(self.db,TARGET,"0915","cls")["state"],"error")
-        item = c.report(self.db,TARGET,set())["rows"][0]
+        self.assertEqual(store.state(self.db,TARGET,"0915")["state"],"partial")
+        self.assertEqual(store.state(self.db,TARGET,"0915","cls")["state"],"error")
+        item = results.report(self.db,TARGET,set())["rows"][0]
         self.assertTrue(item["preview"])
         self.assertEqual(item["events"][0]["proof"]["yuan"],500_000_000)
-        c.lock_pool(self.db, DAY, at(9,20), set())
-        with patch.object(c,"clock",return_value=at(9,25,20)), patch.object(c,"auction_quotes",return_value={SYMBOL:quote()}):
-            c.auction(self.db,DAY)
+        session.lock_pool(self.db, DAY, at(9,20), set())
+        with patch.object(session,"clock",return_value=at(9,25,20)), patch.object(session,"auction_quotes",return_value={SYMBOL:quote()}):
+            session.auction(self.db,DAY)
         final = {TARGET:{"tradestatus":"1","close":"10.8"}, next_day.isoformat():{"tradestatus":"1","high":"11.6","preclose":"10.8"}}
-        with patch.object(c,"clock",return_value=at(17,50,day=next_day)), patch.object(c,"bao_connection",return_value=bs), \
-                patch.object(c,"calendar",return_value=dates), patch.object(c,"day_history",return_value=final), \
-                patch.object(c,"auction_quotes",return_value={}):
-            c.settle(self.db,next_day,"settle1745")
-        report = c.report(self.db,TARGET,set())
+        with patch.object(results,"clock",return_value=at(17,50,day=next_day)), patch.object(results,"bao_connection",return_value=bs), \
+                patch.object(results,"calendar",return_value=dates), patch.object(results,"day_history",return_value=final), \
+                patch.object(results,"auction_quotes",return_value={}):
+            results.settle(self.db,next_day,"settle1745")
+        report = results.report(self.db,TARGET,set())
         self.assertAlmostEqual(report["metrics"]["close"],(10.8/10.4-1)*100)
         self.assertAlmostEqual(report["metrics"]["nextHigh"],(11.6/10.4-1)*100)
 
     def test_schedule_never_reopens_locked_pool_and_runs_limited_risk_windows(self):
         self.prepare([stock()])
         self.assertEqual(list(schedule.scheduled(self.db,at(8,50))),[("scan","0850",150)])
-        c.lock_pool(self.db,DAY,at(9,20),set())
+        session.lock_pool(self.db,DAY,at(9,20),set())
         self.assertIn(("auction","auction",12),list(schedule.scheduled(self.db,at(9,25,11))))
         self.assertEqual(list(schedule.scheduled(self.db,at(10,5))),[("risk","risk1000",50)])
         self.assertEqual(list(schedule.scheduled(self.db,at(10,15))),[])
@@ -522,7 +519,6 @@ class ArchiveTests(unittest.TestCase):
 
     def test_daily_funnel_caps_themes_keeps_direct_events_and_ignores_hot_rank_for_admission(self):
         dates = [(DAY-dt.timedelta(days=count)).isoformat() for count in range(65,0,-1)]
-        self.db.execute("CREATE TABLE session (day TEXT PRIMARY KEY,payload TEXT)")
         quotes, groups, events, cache = {}, [], [], {}
         for i in range(5):
             topic = f"主题{i}"
@@ -542,7 +538,7 @@ class ArchiveTests(unittest.TestCase):
             self.db.execute("INSERT INTO session VALUES (?,?)",(PRIOR.isoformat(),json.dumps(
                            {"observationQuotes":quotes,"membership":groups,"stocks":[]})))
             for item in events + [hard,invalid]:
-                c.store_event(self.db,item)
+                store.store_event(self.db,item)
         hot = {"state":"ok","ranks":{SYMBOL:4,"sh600012":1},"name":"同花顺热股榜","stamp":at(9,5).isoformat()}
         def choose(hot):
             return c.select(self.db,None,dates,DAY,at(15,0,day=PRIOR),at(9,20),set(),cache,hot=hot)
@@ -562,7 +558,7 @@ class ArchiveTests(unittest.TestCase):
     def test_return_metrics_ignore_limit_and_missing_and_anchor_to_auction(self):
         a = stock(covered=False,auction={"status":"passed","price":10,"gap":2},dayClose=9.7,nextHigh=11)
         b = stock(covered=True,auction={"status":"sealed","price":11,"gap":10},dayClose=9,nextHigh=19)
-        data = c.metrics([a,b,stock(covered=False)],True)
+        data = results.metrics([a,b,stock(covered=False)],True)
         self.assertEqual((data["new"],data["quoted"],data["sealed"],data["missing"],data["fadeN"]),(2,2,1,1,1))
         self.assertAlmostEqual(data["passRate"],.5)
         self.assertAlmostEqual(data["close"],-3)

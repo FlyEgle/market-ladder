@@ -62,12 +62,12 @@ function load(...files) {
   };
   const context = vm.createContext(env);
   const run = code => vm.runInContext(code, context);
-  for (const file of files) run(fs.readFileSync(path.join(__dirname,'..',file),'utf8'));
+  for (const file of files) run(fs.readFileSync(path.join(__dirname,'..','web','scripts',file),'utf8'));
   return {run, $, timers, env};
 }
 
 test('live tape reorders existing button nodes and updates their active children in place', () => {
-  const {run, env} = load('workbench.js');
+  const {run, env} = load('workbench.js','tape-chart.js');
   const label = new Element('B','旧价格');
   const stock = new Element('BUTTON','','stock',[label]);
   const event = new Element('BUTTON','异动','alert');
@@ -83,7 +83,7 @@ test('live tape reorders existing button nodes and updates their active children
 });
 
 test('completed archive refresh reloads the 龙虎榜 route after a popup closes', async () => {
-  const {run,$,env} = load('workbench.js');
+  const {run,$,env} = load('workbench.js','tape-chart.js');
   const modal = $('detail');
   let reloads = 0;
   env.location.reload = () => { reloads++; };
@@ -113,7 +113,7 @@ test('Top 100 opens a listed non-pool stock, and pulse renders eight metrics wit
 });
 
 test('detail refresh retries transient errors for two minutes and retains manual trigger', async () => {
-  const {run,$,env,timers} = load('stock-chart.js');
+  const {run,$,env,timers} = load('stock-dialog.js','stock-chart.js');
   $('detail').open = true;
   assert.equal(typeof $('detail-refresh').listeners.click,'function');
   assert.equal(run('detailRetryDelays.reduce((a,b)=>a+b,0)'),120000);
@@ -128,7 +128,7 @@ test('detail refresh retries transient errors for two minutes and retains manual
 });
 
 test('stock canvas uses theme variables for volume, price, limit and moving average lines', () => {
-  const {run,$,env} = load('stock-chart.js');
+  const {run,$,env} = load('stock-dialog.js','stock-chart.js');
   $('detail').open=true;
   const styles=[];
   const drawing = new Proxy({}, {
@@ -148,7 +148,7 @@ test('stock canvas uses theme variables for volume, price, limit and moving aver
 });
 
 test('Web Audio ignores the initial archive and repeated events', () => {
-  const {run,env} = load('workbench.js');
+  const {run,env} = load('workbench.js','tape-chart.js');
   const noop = () => {};
   let notes = 0;
   const when = Date.now()/1000-2;
@@ -182,7 +182,7 @@ test('catalyst cards keep dual roles, risk status and validated source links', (
   assert.match(run('catalystRow(sample,true)'),/加入盯盘/);
   assert.match(run('catalystRow({...sample,inWatch:true},true)'),/已入池/);
   assert.match(run('catalystRow({...sample,auction:null},false,true)'),/竞价未实时采样/);
-  assert.match(fs.readFileSync(path.join(__dirname,'..','dashboard.css'),'utf8'),/data-decision="abandon"\] \{color:var\(--quiet\)\}/);
+  assert.match(fs.readFileSync(path.join(__dirname,'..','web','styles','panels.css'),'utf8'),/data-decision="abandon"\] \{color:var\(--quiet\)\}/);
 
   assert.match(html,/data-tone="sealed"/);
   assert.match(html,/static.cninfo.com.cn/);
@@ -200,14 +200,14 @@ test('catalyst cards keep dual roles, risk status and validated source links', (
 });
 
 test('intraday amount ceiling ignores opening and closing auction spikes', () => {
-  const {run} = load('stock-chart.js');
+  const {run} = load('stock-dialog.js','stock-chart.js');
   assert.equal(run("chartAmountCeiling([['0930',0,0,1000],['0940',0,0,70],['1500',0,0,1500]],true)"),70);
   assert.equal(run("chartAmountCeiling([['0930',0,0,1000]],true)"),1000);
   assert.equal(run("chartAmountCeiling([['2026-12-02',0,0,0,0,900]],false)"),900);
 });
 
 test('the unclosed minute grows at the same right-edge slot without duplicating a column', () => {
-  const {run} = load('workbench.js');
+  const {run} = load('workbench.js','tape-chart.js');
   const values=run(`(()=> {
     const minute=[[600,10,null,50],[601,10.2,null,200]];
     const rows=[[600,{last:10,amount:50}],[601,{last:10.2,amount:200}]];
@@ -215,4 +215,15 @@ test('the unclosed minute grows at the same right-edge slot without duplicating 
       .map(row=>[row.time,row.value]));
   })()`);
   assert.equal(JSON.stringify(values),'[[[600,50],[601,100]],[[600,50],[601,160]]]');
+});
+
+test('intraday markers use the same right-labelled minute as prices, volume and index', () => {
+  const {run} = load('workbench.js','tape-chart.js');
+  const at = time => Date.parse('2026-12-03T' + time + '+08:00') / 1000;
+  const slot = time => run('toSlot(' + at(time) + ')');
+  assert.equal(slot('10:05:23'),606);
+  assert.equal(slot('10:06:00'),607);
+  assert.equal(slot('13:00:03'),781);
+  assert.equal(slot('11:30:00'),690);
+  assert.equal(slot('14:55:00'),895);
 });

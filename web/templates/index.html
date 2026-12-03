@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN" data-served="<!--SERVED-->">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>涨停复盘 · A 股收盘看板</title>
+<style>
+<!--STYLE-->
+</style>
+</head>
+<body>
+<header class="top">
+  <div class="shell top-inner">
+    <a class="brand" href="#overview" aria-label="返回涨停复盘概览"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>收盘研究台</a>
+    <nav aria-label="页面导航"><a class="current" href="#overview">收盘复盘</a><a href="#lhb">龙虎榜</a><a href="#watch">次日观察池</a><a href="#catalyst">盘前催化</a><a href="#sprite">短线精灵盯盘</a><a href="#settings">飞书配置</a></nav>
+    <div class="top-actions">
+      <button class="reset" id="theme-switch" type="button" aria-label="切换深浅色模式">深色</button>
+      <button class="reset" id="workbench-refresh" type="button" aria-controls="refresh-status">刷新</button>
+    </div>
+  </div>
+  <div class="shell">
+    <div id="refresh-status" class="refresh-status" role="status" aria-atomic="true" hidden>
+      <strong id="refresh-label"></strong><span id="refresh-message"></span><small id="refresh-retry"></small>
+    </div>
+  </div>
+</header>
+<main class="shell" id="overview">
+  <section class="hero" id="review-head" aria-labelledby="title">
+    <div>
+      <h1 id="title">涨停复盘</h1>
+      <div class="scope" aria-label="收录范围"><span>沪深主板</span><span>创业板</span><span>科创板</span><span>过滤 ST</span><span id="excluded-stocks" hidden></span></div>
+    </div>
+    <div class="datebox"><label for="trade-day">交易日</label><select id="trade-day"></select></div>
+  </section>
+
+  <section id="kpis" class="kpis" aria-label="收盘概览" data-page="review"></section>
+  <details id="quality" class="quality" data-page="review"></details>
+  <section class="panel pulse-panel" id="pulse" data-page="review">
+    <div class="panel-head"><div><h2>大盘与情绪</h2><p id="pulse-position" class="panel-note"></p></div>
+      <strong id="pulse-cycle" class="cycle-tag"></strong></div>
+    <div class="pulse-body">
+      <div id="pulse-metrics" class="pulse-metrics"></div>
+      <div class="pulse-chart-wrap"><div class="pulse-chart-head"><b>深证成指</b><span id="pulse-index-text"></span>
+        <div class="tabs"><button class="tab" data-index="day" aria-pressed="true">日线</button><button class="tab" data-index="minute" aria-pressed="false">分时</button></div>
+      </div><div id="pulse-chart" aria-label="深成指日线或分时图"></div></div>
+    </div>
+  </section>
+  <div class="layout" data-page="review">
+    <section class="panel" id="sectors">
+      <div class="panel-head">
+        <div><h2>板块主线</h2><p class="panel-note" id="board-note"></p></div>
+        <div class="tabs" id="group-types" aria-label="板块类型">
+          <button class="tab" data-kind="concept" aria-pressed="true">概念主线</button>
+          <button class="tab" data-kind="industry" aria-pressed="false">行业云图</button>
+        </div>
+      </div>
+      <div id="industry-panel" class="industry-panel">
+        <div id="industry-cloud" class="industry-cloud" role="group" aria-label="行业涨停云图"></div>
+        <div id="industry-empty" hidden></div>
+        <div id="cloud-legend" class="cloud-legend"><span>有效涨停数</span><span>少</span><i aria-hidden="true"></i><span>多</span></div>
+      </div>
+      <div id="boards" class="board-list" hidden></div>
+      <div id="board-selection" class="board-selection" hidden><div id="board-selection-label" aria-live="polite"></div><a href="#stocks">查看个股</a><button class="reset" id="clear-group">清除</button></div>
+    </section>
+    <section class="panel" id="ladder">
+      <div class="panel-head"><div><h2>连板天梯</h2><p class="panel-note">按收盘连板高度分组</p></div><button class="reset" id="clear-ladder" hidden>取消板位筛选</button></div>
+      <div id="ladder-list" class="ladder-body"></div>
+    </section>
+  </div>
+  <section id="watch" class="panel watch-panel" aria-labelledby="watch-title" data-page="watch" hidden>
+    <div class="panel-head">
+      <div><h2 id="watch-title">次日观察池</h2><p class="panel-note" id="watch-date"></p></div>
+      <div class="watch-actions"><a class="reset" href="#catalyst">盘前催化影子池</a><a class="reset" href="#sprite">短线精灵</a><button class="reset" id="watch-export" hidden>导出 JSON</button></div>
+    </div>
+    <div id="watch-empty" class="empty" hidden>该日尚无已归档观察池。</div>
+    <div id="watch-content" hidden>
+      <form id="watch-adjust-form" class="filters watch-adjust" hidden>
+        <label class="search"><input id="watch-add-code" name="code" type="text" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required placeholder="六位股票代码" aria-label="手动自选代码"></label>
+        <button type="submit" class="reset">加入自选</button><span id="watch-adjust-status" class="filter-label" role="status"></span>
+      </form>
+      <div id="watch-roles" class="watch-sectors" role="group" aria-label="观察池四维分类"></div>
+      <div id="watch-sectors" class="watch-sectors" role="group" aria-label="观察池板块"></div>
+      <details id="watch-issues" class="watch-issues" hidden><summary>数据覆盖提示</summary><ul></ul></details>
+      <div class="overflow">
+        <table aria-label="观察池个股"><thead><tr><th scope="col">股票</th><th scope="col">入池角色</th><th scope="col">涨幅</th><th scope="col">换手率</th><th scope="col">量比</th><th scope="col">成交额</th><th scope="col">首封 / 炸板</th><th scope="col">龙虎榜</th><th id="watch-adjust-heading" scope="col" hidden>操作</th></tr></thead><tbody id="watch-rows"></tbody></table>
+      </div>
+    </div>
+  </section>
+  <section id="capacity" data-page="review" class="panel stocks-panel">
+    <div class="panel-head"><div><h2>成交额 Top 100 容量人气榜</h2><p id="capacity-note" class="panel-note"></p></div></div>
+    <div class="overflow"><table aria-label="成交额容量榜"><thead><tr><th>排名</th><th>股票</th><th>成交额</th><th>涨幅</th><th>换手率</th><th>流通市值</th><th>核心题材</th><th>龙虎榜</th></tr></thead><tbody id="capacity-rows"></tbody></table></div>
+  </section>
+  <section id="lhb" data-page="lhb" class="panel stocks-panel" aria-label="龙虎榜名单" hidden>
+    <div class="panel-head">
+      <div><h2 id="seat-view-title">上榜个股</h2><p class="panel-note" id="seat-board-note"></p></div>
+      <div class="tabs" id="seat-views" role="group" aria-label="龙虎榜视图">
+        <button type="button" class="tab" data-seat-view="board" aria-pressed="true">上榜个股</button>
+        <button type="button" class="tab" data-seat-view="catalogue" aria-pressed="false">席位库</button>
+      </div>
+    </div>
+    <div id="seat-board" class="overflow"><table aria-label="龙虎榜"><thead><tr><th>股票</th><th>涨幅</th><th>上榜原因</th><th>榜单净买额</th><th>资金标签 / 席位</th></tr></thead><tbody id="seat-board-rows"></tbody></table></div>
+    <div id="seat-catalogue" hidden>
+      <div class="filters">
+        <label class="search"><span aria-hidden="true">⌕</span><input id="seat-search" type="search" placeholder="搜索席位全称或游资别名" aria-label="搜索席位全称或游资别名"></label>
+        <select id="seat-kind-filter" aria-label="筛选席位类型"><option value="">全部类型</option><option value="alias">有市场游资别名</option></select>
+        <span id="seat-count" class="filter-label" aria-live="polite"></span>
+      </div>
+      <section id="seat-history" class="seat-history" aria-live="polite" hidden></section>
+      <div class="overflow"><table aria-label="席位库"><thead><tr><th>席位名称</th><th>披露类型</th><th>市场游资别名</th><th>披露条数</th><th>最近披露</th></tr></thead><tbody id="seat-catalogue-rows"></tbody></table></div>
+    </div>
+  </section>
+  <section id="stocks" class="panel stocks-panel" data-page="review">
+    <div class="panel-head"><div><h2>全部涨停股</h2><p class="panel-note">默认按板位、首封时间和成交额排列</p></div><button class="reset" id="clear">重置筛选</button></div>
+    <div class="filters">
+      <label class="search"><span aria-hidden="true">⌕</span><input id="search" type="search" placeholder="搜索股票或代码" aria-label="搜索股票或代码"></label>
+      <select id="markets" aria-label="筛选市场"><option value="">全部市场</option><option>沪市主板</option><option>深市主板</option><option>创业板</option><option>科创板</option></select>
+      <select id="sort" aria-label="排序"><option value="streak">按板位</option><option value="amount">按成交额</option><option value="time">按首封时间</option></select>
+      <div id="result-count" class="filter-label" aria-live="polite"></div>
+    </div>
+    <div class="active-filters" id="active-filters" hidden></div>
+    <div class="overflow">
+      <table><thead><tr><th scope="col">股票</th><th scope="col">板位</th><th scope="col">行业</th><th scope="col">收盘价</th><th scope="col">涨幅</th><th scope="col">成交额</th><th scope="col">首封</th><th scope="col">炸板</th></tr></thead><tbody id="stock-rows"></tbody></table>
+    </div>
+  </section>
+  <footer class="foot" data-page="review"><span>股票可归属多个概念，个股总数按证券代码去重。</span><span id="capture"></span></footer>
+  <section id="sprite" data-page="sprite" hidden>
+    <div id="sprite-offline" class="panel empty"><a href="http://127.0.0.1:8766/#sprite">打开本机短线精灵</a> · 需先运行「短线精灵.command」</div>
+    <!--SPRITE_VIEW-->
+  </section>
+  <section id="catalyst" data-page="catalyst" class="panel catalyst-panel" aria-labelledby="catalyst-title" hidden>
+    <div class="panel-head">
+      <div><h2 id="catalyst-title">盘前催化影子池</h2><p class="panel-note" id="catalyst-status" role="status"></p></div>
+      <div class="watch-actions">
+        <label class="catalyst-date">交易日 <select id="catalyst-day" aria-label="催化交易日"></select></label>
+        <button id="catalyst-reload" type="button" class="reset">更新视图</button>
+      </div>
+    </div>
+    <div id="catalyst-offline" class="empty"><a href="http://127.0.0.1:8766/#catalyst">启动本机工作台查看影子池</a></div>
+    <div id="catalyst-body" hidden>
+      <div id="catalyst-metrics" class="catalyst-metrics" aria-label="影子验证结果"></div>
+      <div id="catalyst-themes" class="catalyst-theme-list" aria-label="核心催化主题" hidden></div>
+      <div id="catalyst-overseas" class="catalyst-overseas" aria-label="隔夜外盘背景" hidden></div>
+      <div class="overflow">
+        <table aria-label="盘前催化标的">
+          <thead><tr><th scope="col">核心标的 / 判断</th><th scope="col">催化与依据</th><th scope="col">三维验证</th><th scope="col">09:25 竞价跟踪</th><th scope="col">收盘 / 次日最高溢价</th><th scope="col">盯盘</th></tr></thead>
+          <tbody id="catalyst-rows"></tbody>
+        </table>
+      </div>
+      <p id="catalyst-watch-status" class="catalyst-watch-status" role="status" hidden></p>
+      <details id="catalyst-rejections" class="catalyst-audit" hidden>
+        <summary>已放弃的直连线索</summary><ul id="catalyst-rejected-rows"></ul>
+      </details>
+      <details class="catalyst-audit"><summary>消息覆盖与抓取记录</summary><ul id="catalyst-scans"></ul></details>
+    </div>
+  </section>
+  <section id="settings" data-page="settings" class="panel settings-panel" hidden>
+    <div class="panel-head"><div><h2>飞书配置</h2><p class="panel-note" id="feishu-status"></p></div></div>
+    <p id="settings-offline" class="empty"><a href="http://127.0.0.1:8766/#settings">打开本机工作台配置飞书</a></p>
+    <form id="feishu-form" hidden>
+      <label>机器人 Webhook <input id="feishu-webhook" type="password" autocomplete="off" placeholder="留空保留已保存的地址"></label>
+      <label>签名密钥 <input id="feishu-secret" type="password" autocomplete="off" placeholder="留空保留已保存的密钥"></label>
+      <label class="setting-toggle"><input type="checkbox" id="feishu-enabled"> 开启飞书实发</label>
+      <div class="setting-actions"><button class="reset" type="submit">保存配置</button><button class="reset" type="button" id="test-card">发送测试卡片</button></div>
+      <p id="settings-status" role="status"></p>
+    </form>
+  </section>
+</main>
+<dialog id="detail" aria-labelledby="detail-title">
+  <header class="detail-head">
+    <div><h2 id="detail-title"></h2><p id="detail-meta"></p></div>
+    <div id="detail-quote" class="detail-quote"></div>
+    <div class="detail-actions">
+      <button id="detail-refresh" class="reset" type="button">刷新详情</button>
+      <form method="dialog"><button class="reset">关闭</button></form>
+      <small id="detail-refresh-status" role="status"></small>
+    </div>
+  </header>
+  <div class="detail-body">
+    <section id="detail-metrics" class="metric-strip" aria-label="行情特征"></section>
+    <div class="detail-grid">
+      <section class="chart-panel" aria-label="股价图">
+        <header class="chart-nav"><span class="chart-title">股票走势</span><div class="tabs" id="detail-periods" aria-label="行情周期">
+          <button class="tab" data-chart="intraday">分时</button><button class="tab" data-chart="day">日 K</button>
+          <button class="tab" data-chart="week">周 K</button><button class="tab" data-chart="year">年 K</button>
+        </div></header>
+        <div id="chart-zoom" class="chart-zoom" hidden>
+          <span id="chart-range"></span>
+          <div class="chart-toolbar" role="group" aria-label="K 线缩放">
+            <button class="reset" data-zoom="out" aria-label="缩小 K 线" title="缩小 K 线">−</button>
+            <button class="reset" data-zoom="in" aria-label="放大 K 线" title="放大 K 线">+</button>
+            <button class="reset" data-zoom="all">全览</button>
+          </div>
+        </div>
+        <div id="chart-ma" class="chart-ma" role="group" aria-label="收盘价移动平均线" hidden></div>
+        <div id="chart-readout" class="chart-readout"></div>
+        <div class="chart-wrap"><canvas id="stock-chart" role="img" tabindex="0" aria-label="个股行情图，方向键可查看数值"></canvas>
+          <div id="chart-empty" class="empty" hidden></div></div>
+        <p id="chart-note" class="chart-note"></p>
+      </section>
+      <section class="feed-panel" aria-label="个股信息">
+        <header class="feed-heading"><span class="chart-title">个股信息</span><div class="tabs" id="feed-types" aria-label="资讯类型">
+          <button class="tab" data-feed="notices">公告</button><button class="tab" data-feed="news">新闻</button><button class="tab" data-feed="lhb">龙虎榜</button>
+        </div></header>
+        <div id="detail-feed" class="feed-list"></div>
+      </section>
+    </div>
+    <div id="detail-data" class="detail-facts"></div>
+    <p id="detail-groups" class="detail-groups"></p>
+  </div>
+</dialog>
+<!--CHART_LIBRARY-->
+<script id="data" type="application/json"><!--DATA--></script>
+<script id="seat-data" type="application/json"><!--SEAT_DATA--></script>
+<!--SCRIPTS-->
+</body>
+</html>

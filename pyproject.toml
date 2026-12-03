@@ -1,0 +1,24 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "market-ladder"
+version = "1.4.0"
+description = "Local A-share after-close review and intraday monitoring workbench"
+readme = "README.md"
+requires-python = ">=3.11"
+dynamic = ["dependencies"]
+
+[tool.setuptools.dynamic]
+dependencies = { file = ["requirements.txt"] }
+
+[tool.setuptools.packages.find]
+include = ["market_ladder*"]
+
+[tool.setuptools.data-files]
+"share/market-ladder/config" = ["config/*.json", "config/*.txt"]
+"share/market-ladder/web/templates" = ["web/templates/*.html"]
+"share/market-ladder/web/scripts" = ["web/scripts/*.js"]
+"share/market-ladder/web/styles" = ["web/styles/*.css"]
+"share/market-ladder/web/vendor" = ["web/vendor/*"]
