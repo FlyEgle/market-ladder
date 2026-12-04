@@ -28,6 +28,9 @@
     </div>
   </div>
   <div class="shell">
+    <div id="ifind-alert" class="refresh-status" data-state="warning" role="status" hidden>
+      <strong>同花顺资讯</strong><span id="ifind-alert-message"></span><a id="ifind-manage" href="#catalyst">管理 iFinD 授权</a>
+    </div>
     <div id="refresh-status" class="refresh-status" role="status" aria-atomic="true" hidden>
       <strong id="refresh-label"></strong><span id="refresh-message"></span><small id="refresh-retry"></small>
     </div>
@@ -246,10 +249,14 @@
         <summary>数据源覆盖、iFinD 原始线索与抓取记录</summary>
         <details class="catalyst-audit" id="catalyst-ifind">
           <summary>iFinD 热点资讯 <span id="ifind-label" class="panel-note"></span></summary>
-          <form id="ifind-form" autocomplete="off">
-            <label>iFinD MCP 密钥 <input type="password" id="ifind-token" autocomplete="off" maxlength="3000" required></label>
-            <button type="submit" class="reset">连接并扫描</button>
+          <p id="ifind-access" class="panel-note" role="status"></p>
+          <form id="ifind-form" autocomplete="off" hidden>
+            <label>iFinD MCP 密钥 <input type="password" id="ifind-token" autocomplete="off" maxlength="3000"></label>
+            <label id="ifind-remember-label"><input id="ifind-remember" type="checkbox" checked> 保存到本机钥匙串</label>
+            <button type="submit" id="ifind-connect" class="reset action-primary">验证并连接</button>
+            <button type="button" id="ifind-forget" class="reset" hidden>移除本机授权</button>
           </form>
+          <p id="ifind-feedback" class="panel-note" role="status"></p>
           <p id="ifind-status" class="panel-note" role="status"></p>
           <ul id="ifind-rows" aria-label="iFinD 资讯线索"></ul>
         </details>

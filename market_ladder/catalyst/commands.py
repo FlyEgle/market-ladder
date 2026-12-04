@@ -4,6 +4,7 @@ import argparse
 import datetime as dt
 import json
 import logging
+import os
 from contextlib import ExitStack, closing
 from pathlib import Path
 
@@ -13,12 +14,25 @@ from market_ladder.catalyst.scheduler import EVENING_SCAN
 from market_ladder.catalyst.session import CUTOFF, auction, monitor_risks
 from market_ladder.catalyst.store import MANUAL_RESULT, PHASES, write_scan
 from market_ladder.core.db import open_database
+from market_ladder.core.keychain import KeychainError, ifind_keychain
 from market_ladder.core.locks import database_lock
 from market_ladder.core.settings import read_excluded_codes
 from market_ladder.feeds.disclosures import clock
+from market_ladder.feeds.ifind import TOKEN_ENV
 from market_ladder.paths import EXCLUDED_STOCKS
 
 LOG = logging.getLogger("catalyst")
+
+
+def scan_token():
+    if token := (os.getenv(TOKEN_ENV) or "").strip():
+        return token
+    store = ifind_keychain()
+    try:
+        return store.load() if store else None
+    except KeychainError:
+        LOG.warning("iFinD 钥匙串无法读取，请在本机工作台检查授权")
+        return None
 
 
 def main(argv):
@@ -45,7 +59,8 @@ def main(argv):
         db = stack.enter_context(closing(open_database(args.db)))
         try:
             if args.job == "scan":
-                result = scan(db, now.date() if manual else args.day, args.phase, read_excluded_codes(EXCLUDED_STOCKS))
+                result = scan(db, now.date() if manual else args.day, args.phase, read_excluded_codes(EXCLUDED_STOCKS),
+                              ifind_token=scan_token())
                 if manual:
                     print(MANUAL_RESULT + json.dumps(result, ensure_ascii=False))
             elif args.job == "auction":

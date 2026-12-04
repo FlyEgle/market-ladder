@@ -219,7 +219,7 @@ def apply_sasac_cooldown(result, last_report, midnight):
         result.setdefault("errors", []).append("国资委连续失败，今日暂停重试")
 
 
-def scan(db, day, phase, excluded):
+def scan(db, day, phase, excluded, *, ifind_token=None):
     now = clock()
     bs = bao_connection()
     try:
@@ -258,7 +258,7 @@ def scan(db, day, phase, excluded):
         row = db.execute("""SELECT max(stamp) FROM catalyst_scan
             WHERE trade_day=? AND source='cls' AND state='ok'""", (day_key,)).fetchone()
         cls_start = max(start, dt.datetime.fromisoformat(row[0]) - dt.timedelta(minutes=5)) if row and row[0] else start
-        ifind_token = os.environ.get(TOKEN_ENV)
+        ifind_token = ifind_token or os.environ.get(TOKEN_ENV)
         previous_ifind = db.execute("""SELECT stamp,state,payload FROM catalyst_scan WHERE trade_day=? AND source='ifind'
             ORDER BY stamp DESC LIMIT 1""", (day_key,)).fetchone() if ifind_token else None
         ifind_interval = ERROR_INTERVAL if previous_ifind and previous_ifind[1] == "error" else REFRESH_INTERVAL

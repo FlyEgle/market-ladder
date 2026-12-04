@@ -65,7 +65,7 @@ class MacKeychain:
             try:
                 return string_at(secret, length.value).decode("utf-8")
             except UnicodeError:
-                raise KeychainError("钥匙串中的 DeepSeek 密钥格式无效") from None
+                raise KeychainError("钥匙串中的密钥格式无效") from None
             finally:
                 self.free(None, secret)
 
@@ -99,10 +99,18 @@ class MacKeychain:
                 self.release(item)
 
 
-def deepseek_keychain():
+def app_keychain(service):
     if sys.platform == "darwin":
         try:
-            return MacKeychain()
+            return MacKeychain(service=service)
         except (OSError, AttributeError):
             pass
     return None
+
+
+def deepseek_keychain():
+    return app_keychain("com.market-ladder.deepseek")
+
+
+def ifind_keychain():
+    return app_keychain("com.market-ladder.ifind")

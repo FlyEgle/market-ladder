@@ -143,6 +143,9 @@ body:has(.refresh-status:not([hidden])) :is(#sectors,#ladder,#stocks,#catalyst,#
 #ifind-form {display:flex;align-items:end;flex-wrap:wrap;gap:8px;margin:8px 0}
 #ifind-form[hidden] {display:none}
 #ifind-form label {display:grid;gap:4px}
+#ifind-form #ifind-remember-label {display:inline-flex;align-items:center;gap:6px}
+#ifind-form #ifind-remember-label[hidden] {display:none}
+#ifind-manage {color:var(--tape-price);text-decoration:underline}
 .watch-settings {display:flex;align-items:center;gap:8px 16px;padding:9px 13px;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin-bottom:9px;font-size:13px;flex-wrap:wrap}
 .watch-settings label,.setting-toggle {display:flex;gap:5px;align-items:center}
 #watch-settings-status,#settings-status {color:var(--quiet);font-size:13px}

@@ -80,6 +80,7 @@ async function checkRefreshStatus() {
   try {
     const status=refreshStatus(await workbenchRequest('/refresh-status'));
     if (version!==refreshView.version) return;
+    if (status.ifindAccess) paintIfindAccess(status.ifindAccess);
     paintRefresh(status);
     refreshView.state=status.state;
     if (status.archivedAt && status.archivedAt !== data[0]?.captured) refreshView.pending=true;

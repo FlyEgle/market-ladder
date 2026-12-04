@@ -320,6 +320,21 @@ test('iFinD research leads show source and uncertainty and hide unsafe links', (
   assert.equal($('ifind-rows').innerHTML,'');
 });
 
+test('iFinD login reminder distinguishes expired authorization, outages and saved credentials', () => {
+  const {run,$,env}=load('catalyst.js');
+  env.served=true;
+  for (const message of ['请重新登录同花顺','暂时无法连接 iFinD']) {
+    env.access={message,notice:true,configured:true,canRemember:true,remembered:true};
+    run('paintIfindAccess(access)');
+    assert.equal($('ifind-alert').hidden,false);
+    assert.equal($('ifind-alert-message').textContent,message);
+    assert.equal($('ifind-form').hidden,false);
+    assert.equal($('ifind-token').required,false);
+  }
+  run('paintIfindAccess({...access,notice:false})');
+  assert.equal($('ifind-alert').hidden,true);
+});
+
 test('event research renders verified issuer links and clearly labels the original evidence', () => {
   const {run,$,env}=load('catalyst.js');
   env.eventReport={research:[{status:'pending',kind:'控制权进展',title:'央企整合',

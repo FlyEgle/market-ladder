@@ -144,7 +144,7 @@ function paintIfind(report) {
   const used=new Set((report.research || []).flatMap(card=>card.evidence
     .filter(event=>event.source==='ifind').map(event=>event.title)));
   const all=result?.rows || [], rows=all.filter(row=>!used.has(row.title));
-  $('ifind-form').hidden=Boolean(report.ifindConnected);
+  paintIfindAccess(report.ifindAccess);
   $('ifind-label').textContent=all.length ? '· '+rows.length+' 条原始线索'+(used.size?' · '+used.size+' 条并入证据链':'') : '';
   $('ifind-status').textContent=result?.errors?.join(' · ') || (rows.length ? '' :
     all.length ? '本轮线索已并入事件证据链' : result ? '本轮暂无热点线索' : report.ifindConnected ? '该交易日尚无 iFinD 采集记录' : '');
@@ -351,18 +351,57 @@ async function startCatalystScan() {
 
 $('catalyst-scan').addEventListener('click',startCatalystScan);
 $('catalyst-reload').addEventListener('click',()=>loadCatalyst(true));
-$('ifind-form').addEventListener('submit',async event=>{
-  event.preventDefault();
-  const input=$('ifind-token'), status=$('ifind-status');
-  status.textContent='正在连接 iFinD…';
+let ifindLinkOpened=false;
+function paintIfindAccess(access) {
+  $('ifind-form').hidden=!served || !access;
+  if (!access) return;
+  $('ifind-access').textContent=access.message+(access.remembered?' · 已保存到本机钥匙串':'');
+  $('ifind-token').required=!access.configured;
+  $('ifind-token').placeholder=access.configured?'留空使用当前密钥':'粘贴官方 MCP 密钥';
+  $('ifind-remember-label').hidden=!access.canRemember;
+  $('ifind-remember').disabled=!access.canRemember;
+  $('ifind-forget').hidden=!access.configured && !access.remembered;
+  const alert=$('ifind-alert');
+  const message=$('ifind-alert-message');
+  if (message.textContent!==access.message) message.textContent=access.message;
+  alert.hidden=!access.notice;
+  if (served && !ifindLinkOpened && location.hash==='#catalyst' && new URLSearchParams(location.search).get('connect')==='ifind') {
+    ifindLinkOpened=true;
+    openIfindPanel();
+  }
+}
+
+function openIfindPanel() {
+  const panel=$('catalyst-ifind');
+  panel.parentElement.open=true;
+  panel.open=true;
+  requestAnimationFrame(()=>{ panel.scrollIntoView({block:'center'}); $('ifind-token').focus({preventScroll:true}); });
+}
+$('ifind-manage').addEventListener('click',openIfindPanel);
+
+async function manageIfind(forget) {
+  const input=$('ifind-token'), feedback=$('ifind-feedback'), button=$('ifind-connect');
+  if (button.disabled || !served || $('ifind-form').hidden) return;
+  button.disabled=$('ifind-forget').disabled=true;
+  feedback.textContent=forget?'正在移除本机授权…':'正在向 iFinD 验证热点资讯权限…';
   try {
-    await workbenchRequest('/ifind-session',{token:input.value.trim()});
+    const remember=$('ifind-remember');
+    const result=await workbenchRequest(forget?'/ifind-forget':'/ifind-session',
+      forget?{}:{token:input.value.trim() || null,remember:remember.checked && !remember.disabled},45000);
     input.value='';
-    $('ifind-form').hidden=true;
-    status.textContent='本次运行已加载密钥';
-    if (catalystView.report?.scanAccess?.allowed!==false) await startCatalystScan();
-  } catch (error) { status.textContent=error.message || '连接暂时不可用'; }
+    feedback.textContent=result.message;
+  } catch (error) { feedback.textContent=error.message || '连接失败，请稍后重试。'; }
+  finally {
+    button.disabled=$('ifind-forget').disabled=false;
+    await loadCatalyst(true);
+  }
+}
+
+$('ifind-form').addEventListener('submit',event=>{
+  event.preventDefault();
+  return manageIfind(false);
 });
+$('ifind-forget').addEventListener('click',()=>manageIfind(true));
 $('catalyst-day').addEventListener('change',event=>{
   catalystView.day=event.target.value;
   $('catalyst-update-status').hidden=true;

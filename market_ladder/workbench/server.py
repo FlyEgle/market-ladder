@@ -3,7 +3,6 @@
 import datetime as dt
 import json
 import logging
-import os
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -17,13 +16,13 @@ import requests
 from market_ladder.catalyst.results import detail_candidate, report
 from market_ladder.catalyst.store import archived as catalyst_archive, state as catalyst_state
 from market_ladder.feeds.disclosures import SourceError, auction_quotes
-from market_ladder.feeds.ifind import TOKEN_ENV
 from market_ladder.catalyst import manual as catalyst_manual, scheduler as catalyst_schedule
 from market_ladder.catalyst.personal import PersonalResearch
 from market_ladder.feeds.deepseek import DeepSeekError
 from market_ladder.catalyst.session import AFTER_CLOSE
 from market_ladder.core.db import connect_sqlite, open_database
-from market_ladder.core.keychain import deepseek_keychain
+from market_ladder.core.keychain import deepseek_keychain, ifind_keychain
+from market_ladder.workbench.ifind_session import IFindSession
 
 from market_ladder.core.settings import read_excluded_codes, save_settings
 from market_ladder.paths import EXCLUDED_STOCKS, ROOT, WEB_DIR
@@ -44,13 +43,6 @@ from market_ladder.review.details import DETAIL_FEEDS, archived_detail, archived
 LOG = logging.getLogger("workbench")
 
 
-def ifind_connected(db, now, session_token=None):
-    if session_token or (os.environ.get(TOKEN_ENV) or "").strip():
-        return True
-    return db.execute("""SELECT 1 FROM catalyst_scan WHERE source='ifind' AND state='ok'
-        AND stamp>=? AND stamp<=? LIMIT 1""", (now.date().isoformat(), now.isoformat(timespec="seconds"))).fetchone() is not None
-
-
 def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False):
     with closing(open_database(db_path)):
         pass
@@ -63,7 +55,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
     demand_gate = Lock()
     webhook_lock = Lock()
     last_test = 0
-    ifind_token = None
+    ifind = IFindSession(ifind_keychain())
     stop_schedule = Event()
     personal = PersonalResearch(db_path,lambda: read_excluded_codes(EXCLUDED_STOCKS), credentials=deepseek_keychain())
     root = ROOT
@@ -120,7 +112,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                                             if row["symbol"][2:] not in excluded]}
                     return self.out(state)
                 if route.path == "/health":
-                    return self.out({"version": 11})
+                    return self.out({"version": 12})
                 if route.path == "/limit-live":
                     params = parse_qs(route.query)
                     try:
@@ -138,7 +130,8 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                 if route.path == "/settings":
                     return self.out(settings())
                 if route.path == "/refresh-status":
-                    return self.out(refresh.status())
+                    with closing(connect()) as db:
+                        return self.out({**refresh.status(), "ifindAccess": ifind.status(db)})
                 if route.path == "/catalyst":
                     requested = parse_qs(route.query).get("day", [""])[0]
                     now = dt.datetime.now(SHANGHAI)
@@ -166,7 +159,8 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         result["nextScan"] = catalyst_schedule.next_scan(now, target) if auto_catalyst else None
                         result["scanAccess"] = catalyst_manual.availability(db, now)
                         result["scanJob"] = catalyst_manual.status(db, db_path, now)
-                        result["ifindConnected"] = ifind_connected(db, now, ifind_token)
+                        access = result["ifindAccess"] = ifind.status(db)
+                        result["ifindConnected"] = access["configured"] and access["state"] not in ("auth_required", "permission_denied")
                     return self.out(result)
                 if route.path == "/catalyst-personal":
                     key = parse_qs(route.query).get("job", [""])[0]
@@ -253,7 +247,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                 self.out({"error": "本地数据暂不可用"}, status=503)
 
         def do_POST(self):
-            nonlocal last_test, ifind_token
+            nonlocal last_test
             if (not self.allowed() or self.headers.get("Origin") != "http://" + self.headers.get("Host", "")
                     or self.headers.get_content_type() != "application/json"):
                 return self.out({"error": "只接受工作台内操作"}, status=403)
@@ -281,7 +275,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                 if self.path == "/catalyst-scan":
                     try:
                         with closing(connect()) as db:
-                            payload, status = catalyst_manual.start(db, db_path, dt.datetime.now(SHANGHAI), ifind_token=ifind_token)
+                            payload, status = catalyst_manual.start(db, db_path, dt.datetime.now(SHANGHAI), ifind_token=ifind.token())
                     except sqlite3.Error:
                         return self.out({"error": "扫描状态暂不可用，请稍后重试"}, status=503)
                     return self.out(payload, status=status)
@@ -298,12 +292,11 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                     with closing(connect()) as db:
                         return self.out(personal.action(db,body.get("id"),body.get("entry"),body.get("action")))
                 if self.path == "/ifind-session":
-                    token = body.get("token")
-                    if (not isinstance(token, str) or not 20 <= len(token) <= 3000 or
-                            not token.isascii() or not token.isprintable() or any(char.isspace() for char in token)):
-                        return self.out({"error": "请填写 iFinD 官方 MCP 密钥"}, status=400)
-                    ifind_token = token
-                    return self.out({"configured": True})
+                    payload, status = ifind.connect(body.get("token"), body.get("remember", False))
+                    return self.out(payload, status=status)
+                if self.path == "/ifind-forget":
+                    payload, status = ifind.forget()
+                    return self.out(payload, status=status)
                 if self.path == "/watch-adjustment":
                     target, code, action = (body.get(key) for key in ("day", "code", "action"))
                     if not all(isinstance(value, str) for value in (target, code, action)):
@@ -405,13 +398,18 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
     server.details_executor = details_worker
     server.demand_executor = demand_worker
     server.stop_schedule = stop_schedule
+    def verify_ifind():
+        with closing(connect()) as db:
+            ifind.verify_restored(db)
+
+    Thread(target=verify_ifind, name="ifind-auth", daemon=True).start()
     if auto_refresh:
         from market_ladder.limit.runner import supervise as supervise_radar
         Thread(target=supervise_radar,args=(db_path,stop_schedule),name="radar-supervisor",daemon=True).start()
         Thread(target=refresh.schedule, name="close-schedule", daemon=True).start()
     if auto_catalyst:
         server.catalyst_scheduler = Thread(target=catalyst_schedule.serve, name="catalyst-schedule",
-                                           args=(db_path, stop_schedule, lambda: read_excluded_codes(EXCLUDED_STOCKS), lambda: ifind_token),
+                                           args=(db_path, stop_schedule, lambda: read_excluded_codes(EXCLUDED_STOCKS), ifind.token),
                                            daemon=True)
         server.catalyst_scheduler.start()
     return server

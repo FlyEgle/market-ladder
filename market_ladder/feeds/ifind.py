@@ -17,6 +17,28 @@ ERROR_INTERVAL = dt.timedelta(minutes=1)
 MAX_RESPONSE = 512_000
 
 
+class AccessError(Restricted):
+    def __init__(self, reason, retry=None):
+        self.reason = reason
+        message = {
+            "auth_required": "iFinD 授权无效或已过期，请重新取得官方 MCP 密钥并连接。",
+            "permission_denied": "iFinD 拒绝访问，请检查账号的热点资讯权限或试用资格。",
+            "rate_limited": "iFinD 请求受限，请等待冷却后重试。",
+        }[reason]
+        super().__init__(message, retry)
+
+
+def check_access(code, message=""):
+    info = str(message).casefold()
+    if str(code) == "429" or any(s in info for s in ("rate limit", "too many requests", "频率超限")):
+        raise AccessError("rate_limited")
+    if str(code) == "401" or any(s in info for s in ("unauthorized", "invalid_token", "invalid token",
+            "token expired", "未登录", "登录已过期", "密钥无效", "令牌过期", "认证失败")):
+        raise AccessError("auth_required", "3600")
+    if str(code) == "403" or any(s in info for s in ("forbidden", "permission denied", "权限不足", "无权限")):
+        raise AccessError("permission_denied", "3600")
+
+
 def child_environment(token):
     return {**os.environ, TOKEN_ENV: token} if token else None
 
@@ -60,9 +82,8 @@ def rpc(headers, method, params=None, request_id=None):
             name, value = line.split(":", 1)
             response_headers[name.lower()] = value.strip()
     if status == b"429":
-        raise Restricted("iFinD 限流，已暂停采集", response_headers.get("retry-after"))
-    if status in (b"401", b"403"):
-        raise Restricted("iFinD 密钥或试用权限待核验", "3600")
+        raise AccessError("rate_limited", response_headers.get("retry-after"))
+    check_access(status.decode("ascii", "replace"))
     if status not in (b"200", b"202", b"204"):
         raise SourceError(f"iFinD HTTP {status.decode()}" if status.isdigit() and status != b"000" else "iFinD 连接未完成")
     if session_id := response_headers.get("mcp-session-id"):
@@ -76,6 +97,11 @@ def rpc(headers, method, params=None, request_id=None):
             value = frame.get("result")
             if isinstance(value, dict) and not value.get("isError"):
                 return value
+            problem = frame.get("error") or {}
+            if isinstance(problem, dict):
+                check_access(problem.get("code"), problem.get("message", ""))
+            if isinstance(value, dict):
+                check_access(None, value.get("content", []))
             raise SourceError("iFinD 工具拒绝请求，请核对试用权限或额度")
     raise SourceError("iFinD 未返回匹配的工具结果")
 
@@ -111,6 +137,8 @@ def parse_news(result, received):
         item = next((block for block in result.get("content", ())
                      if isinstance(block, dict) and block.get("type") == "text"), {})
         payload = json.loads(item.get("text", "{}"))
+    if isinstance(payload, dict) and payload.get("code") not in (1, "1"):
+        check_access(payload.get("code"), payload.get("msg") or payload.get("message", ""))
     if not isinstance(payload, dict) or payload.get("code") not in (1, "1"):
         raise SourceError("iFinD 热点未返回成功，试用额度或工具权限待核验")
     data = payload.get("data")
@@ -155,8 +183,10 @@ def fetch_news(token):
         rows = parse_news(result, clock())
         return {"state": "ok", "count": len(rows), "rows": rows}
     except Restricted as error:
-        return {"state": "error", "count": 0, "errors": [str(error)], "retryAt": error.retry_at}
+        return {"state": "error", "count": 0, "errors": [str(error)], "retryAt": error.retry_at,
+                "reason": getattr(error, "reason", "rate_limited")}
     except SourceError as error:
-        return {"state": "error", "count": 0, "errors": [str(error)]}
+        return {"state": "error", "count": 0, "errors": [str(error)], "reason": "unavailable"}
     except (OSError, subprocess.TimeoutExpired, ValueError, TypeError) as error:
-        return {"state": "error", "count": 0, "errors": [f"iFinD {stage}失败（{type(error).__name__}）"]}
+        return {"state": "error", "count": 0, "errors": [f"iFinD {stage}失败（{type(error).__name__}）"],
+                "reason": "unavailable"}

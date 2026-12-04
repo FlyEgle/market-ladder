@@ -18,7 +18,8 @@ from market_ladder.workbench.details import watch_stock_snapshot
 from market_ladder.catalyst.store import write_scan
 from market_ladder.core.time_utils import SHANGHAI
 from market_ladder.feeds.ifind import TOKEN_ENV
-from market_ladder.workbench.server import ChartCache, ifind_connected
+from market_ladder.workbench.server import ChartCache
+from market_ladder.workbench.ifind_session import IFindSession
 
 
 DAY = dt.date(2026, 12, 2)
@@ -27,19 +28,19 @@ NEXT = "2026-12-03"
 
 
 class WorkbenchTests(unittest.TestCase):
-    def test_ifind_status_uses_session_environment_or_a_success_from_today(self):
+    def test_ifind_status_needs_current_credentials_even_after_a_success_today(self):
+        session = IFindSession(None)
         now = dt.datetime.combine(DAY, dt.time(20), SHANGHAI)
         with TemporaryDirectory() as temp, closing(open_database(Path(temp)/"market.sqlite3")) as db:
             with patch.dict("os.environ", {TOKEN_ENV: " "}):
-                self.assertFalse(ifind_connected(db, now))
-                self.assertTrue(ifind_connected(db, now, "session-key"))
+                self.assertEqual(session.status(db)["state"], "missing")
                 write_scan(db, STAMP, "0850", "ifind", {"state": "ok", "rows": []}, now - dt.timedelta(days=1))
                 write_scan(db, STAMP, "0905", "ifind", {"state": "error"}, now - dt.timedelta(minutes=5))
-                self.assertFalse(ifind_connected(db, now))
+                self.assertFalse(session.status(db)["configured"])
                 write_scan(db, NEXT, "manual", "ifind", {"state": "ok", "rows": []}, now)
-                self.assertTrue(ifind_connected(db, now))
+                self.assertFalse(session.status(db)["configured"])
             with patch.dict("os.environ", {TOKEN_ENV: "env-key"}):
-                self.assertTrue(ifind_connected(db, now + dt.timedelta(days=1)))
+                self.assertTrue(session.status(db)["configured"])
 
     def test_on_demand_detail_reuses_local_fields_and_publishes_chart_before_feeds(self):
         symbol = "sz301666"
@@ -147,7 +148,7 @@ class WorkbenchTests(unittest.TestCase):
             python=folder/".venv/bin/python"
             python.parent.mkdir(parents=True)
             script = {python:"#!/bin/sh\nexit 99\n",folder/"caffeinate":'#!/bin/sh\nexit "$CLOSE_CODE"\n',
-                      folder/"fake-health":'#!/bin/sh\nprintf \'{"version":11}\'\n',
+                      folder/"fake-health":'#!/bin/sh\nprintf \'{"version":12}\'\n',
                       folder/"open":'#!/bin/sh\nprintf "opened"\n'}
             for file,code in script.items():
                 file.write_text(code)
