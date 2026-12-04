@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
-<meta name="color-scheme" content="light">
+<meta name="color-scheme" content="light dark">
 <title>涨停复盘 · A 股收盘看板</title>
 <style>
 <!--STYLE-->
@@ -13,7 +13,14 @@
 <header class="top">
   <div class="shell top-inner">
     <a class="brand" href="#overview" aria-label="返回涨停复盘概览"><span class="logo" aria-hidden="true"><i></i><i></i><i></i></span>收盘研究台</a>
-    <nav aria-label="页面导航"><a class="current" href="#overview">收盘复盘</a><a href="#lhb">龙虎榜</a><a href="#watch">次日观察池</a><a href="#catalyst">盘前催化</a><a href="#sprite">短线精灵盯盘</a><a href="#settings">飞书配置</a></nav>
+    <nav aria-label="页面导航">
+      <a class="current" href="#overview" aria-label="收盘复盘"><span class="nav-context">收盘</span>复盘</a>
+      <a href="#lhb">龙虎榜</a>
+      <a href="#watch" aria-label="次日观察池"><span class="nav-context">次日</span>观察池</a>
+      <a href="#catalyst" aria-label="盘前催化"><span class="nav-context">盘前</span>催化</a>
+      <a href="#sprite" aria-label="短线精灵盯盘">短线精灵<span class="nav-context">盯盘</span></a>
+      <a href="#settings" aria-label="飞书配置"><span class="nav-context">飞书</span>配置</a>
+    </nav>
     <div class="top-actions">
       <button class="reset" id="theme-switch" type="button" aria-label="切换深浅色模式">深色</button>
       <span id="workbench-mode" class="workbench-mode" role="status" hidden></span>
@@ -32,7 +39,7 @@
       <h1 id="title">收盘复盘</h1>
       <div class="scope" aria-label="收录范围"><span>沪深主板</span><span>创业板</span><span>科创板</span><span>过滤 ST</span><span id="excluded-stocks" hidden></span></div>
     </div>
-    <div class="page-actions" id="review-date-slot"><div class="datebox" id="archive-date-control"><label for="trade-day">交易日</label><select id="trade-day"></select></div></div>
+    <div class="page-actions" id="review-date-slot"><div class="tabs" id="limit-switch" aria-label="复盘模式" hidden><button class="tab" id="limit-archive" aria-pressed="true">收盘归档</button><button class="tab" id="limit-live" aria-pressed="false">实时雷达</button></div><div class="datebox" id="archive-date-control"><label for="trade-day">交易日</label><select id="trade-day"></select></div></div>
   </section>
 
   <section id="kpis" class="kpis" aria-label="收盘概览" data-page="review"></section>
@@ -47,32 +54,42 @@
       </div><div id="pulse-chart" aria-label="深成指日线或分时图"></div></div>
     </div>
   </section>
-  <div class="layout" data-page="review">
-    <section class="panel" id="sectors">
-      <div class="panel-head">
-        <div><h2>板块主线</h2><p class="panel-note" id="board-note"></p></div>
-        <div class="tabs" id="group-types" aria-label="板块类型">
-          <button class="tab" data-kind="concept" aria-pressed="true">概念主线</button>
-          <button class="tab" data-kind="industry" aria-pressed="false">行业云图</button>
+  <div id="review-panels" data-page="review">
+    <div id="review-rankings" class="layout">
+      <section class="panel" id="sectors">
+        <div class="panel-head">
+          <div><h2>板块主线</h2><p class="panel-note" id="board-note"></p></div>
+          <div class="tabs" id="group-types" aria-label="板块类型">
+            <button class="tab" data-kind="concept" aria-pressed="true">概念主线</button>
+            <button class="tab" data-kind="industry" aria-pressed="false">行业云图</button>
+          </div>
         </div>
-      </div>
-      <div id="industry-panel" class="industry-panel">
-        <div id="industry-cloud" class="industry-cloud" role="group" aria-label="行业涨停云图"></div>
-        <div id="industry-empty" hidden></div>
-        <div id="cloud-legend" class="cloud-legend"><span>有效涨停数</span><span>少</span><i aria-hidden="true"></i><span>多</span></div>
-      </div>
-      <div id="boards" class="board-list" hidden></div>
-      <div id="board-selection" class="board-selection" hidden><div id="board-selection-label" aria-live="polite"></div><a href="#stocks">查看个股</a><button class="reset action-ghost" id="clear-group">清除</button></div>
-    </section>
-    <section class="panel" id="ladder">
-      <div class="panel-head">
-        <div><h2>连板天梯</h2><p class="panel-note" id="ladder-note" aria-live="polite">按收盘连板高度分组</p></div>
-        <div class="ladder-actions">
-          <button type="button" class="reset action-ghost" id="clear-ladder" hidden>取消板位筛选</button>
-          <button type="button" class="reset" id="ladder-toggle" aria-expanded="false" aria-controls="ladder-list">全局展开</button>
+        <div id="industry-panel" class="industry-panel">
+          <div id="industry-cloud" class="industry-cloud" role="group" aria-label="行业涨停云图"></div>
+          <div id="industry-empty" hidden></div>
+          <div id="cloud-legend" class="cloud-legend"><span>有效涨停数</span><span>少</span><i aria-hidden="true"></i><span>多</span></div>
         </div>
-      </div>
-      <div id="ladder-list" class="ladder-body"></div>
+        <div id="boards" class="board-list" hidden></div>
+        <div id="board-selection" class="board-selection" hidden><div id="board-selection-label" aria-live="polite"></div><a href="#stocks">查看个股</a><button class="reset action-ghost" id="clear-group">清除</button></div>
+      </section>
+      <section class="panel" id="ladder">
+        <div class="panel-head">
+          <div><h2>连板天梯</h2><p class="panel-note" id="ladder-note" aria-live="polite">按收盘连板高度分组</p></div>
+          <div class="ladder-actions">
+            <button type="button" class="reset action-ghost" id="clear-ladder" hidden>取消板位筛选</button>
+            <button type="button" class="reset" id="ladder-toggle" aria-expanded="false" aria-controls="ladder-list">全局展开</button>
+          </div>
+        </div>
+        <div id="ladder-list" class="ladder-body"></div>
+      </section>
+    </div>
+    <section id="limit-panel" class="panel" hidden>
+      <div class="panel-head"><div><h2>涨停时间线</h2><div class="limit-status-line" role="status"><span id="limit-status" class="panel-note"></span><span id="limit-sentiment" class="limit-warning" hidden></span></div></div>
+        <button id="limit-play" class="reset" hidden>播放当日实录</button></div>
+      <div class="radar-grid"><div><h3>最近变化</h3><ol id="limit-events" class="radar-feed"></ol></div>
+        <div><h3>板块首封时序</h3><div id="limit-sectors" class="radar-feed"></div></div>
+        <div><h3>炸板股与临时席位</h3><div id="limit-broken" class="radar-feed"></div></div></div>
+      <p class="panel-note" id="limit-action-status" role="status"></p>
     </section>
   </div>
   <section id="watch" class="panel watch-panel" aria-labelledby="watch-title" data-page="watch" hidden>
@@ -262,6 +279,10 @@
     </div>
   </section>
 </main>
+<footer class="shell risk-notice" aria-label="重要提示">
+  <strong>重要提示</strong>
+  所有内容和信息均仅供研究参考，不构成投资建议。使用者应独立作出交易决策，自行承担交易风险与损益。
+</footer>
 <dialog id="seat-history" class="seat-history" aria-labelledby="seat-history-title">
   <header class="seat-history-head"><div><h2 id="seat-history-title">席位披露记录</h2><div id="seat-history-tags" class="seat-tags"></div></div>
     <form method="dialog"><button class="reset" type="submit" autofocus>关闭</button></form>

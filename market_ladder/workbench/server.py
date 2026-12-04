@@ -37,6 +37,8 @@ from market_ladder.feeds.market import SHANGHAI, market_board
 from market_ladder.sprite.feishu import card, configuration, sending_enabled, signed, valid_webhook
 from market_ladder.watch.adjustments import CATALYST_ROLE, MANUAL_ROLE, adjust_watch_pool, lookup_watch_stocks, read_pool, watch_prices
 from market_ladder.review.lhb import seat_history
+from market_ladder.limit import seats as radar_seats
+from market_ladder.limit.store import report as radar_report
 from market_ladder.review.details import DETAIL_FEEDS, archived_detail, archived_quote, chart_missing
 
 LOG = logging.getLogger("workbench")
@@ -118,7 +120,18 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                                             if row["symbol"][2:] not in excluded]}
                     return self.out(state)
                 if route.path == "/health":
-                    return self.out({"version": 10})
+                    return self.out({"version": 11})
+                if route.path == "/limit-live":
+                    params = parse_qs(route.query)
+                    try:
+                        day = dt.date.fromisoformat(params["day"][0]) if "day" in params else dt.datetime.now(SHANGHAI).date()
+                    except ValueError:
+                        return self.out({"error":"交易日格式无效"},status=400)
+                    with closing(connect()) as db:
+                        result = radar_report(db,day.isoformat(),timeline=params.get("timeline")==["1"])
+                        now = dt.datetime.now(SHANGHAI)
+                        result["seatsOpen"] = day==now.date() and dt.time(9,25)<=now.time()<dt.time(15)
+                        return self.out(result)
                 if route.path == "/vendor/lightweight-charts.js":
                     file = WEB_DIR / "vendor/lightweight-charts.js"
                     return self.out(file.read_text(encoding="utf-8"), content_type="text/javascript")
@@ -175,6 +188,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         return self.out({"error": "无该交易日的分时"}, status=404)
                     with closing(connect()) as db:
                         pool = read_pool(db, read_excluded_codes(EXCLUDED_STOCKS), target=day)
+                        pool = radar_seats.extend_pool(db,pool,day,read_excluded_codes(EXCLUDED_STOCKS))
                         if not pool or not any(row["symbol"] == symbol for row in pool["stocks"]):
                             return self.out({"error": "股票不在该日观察池"}, status=404)
                         archives = chart_archives(charts, chart_lock, client, symbol, day)
@@ -200,6 +214,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         candidate = detail_candidate(db, requested.isoformat(), symbol) if context == "catalyst" else None
                         if requested == now.date():
                             pool = read_pool(db, excluded, target=today)
+                            pool = radar_seats.extend_pool(db,pool,today,excluded)
                         elif context == "watch":
                             pool = read_pool(db, excluded, source=day)
                         else:
@@ -253,6 +268,16 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                 if self.path == "/refresh":
                     payload, status = refresh.start()
                     return self.out(payload, status=status)
+                if self.path == "/limit-seat":
+                    now = dt.datetime.now(SHANGHAI)
+                    if body.get("day")!=now.date().isoformat() or not dt.time(9,25)<=now.time()<dt.time(15):
+                        return self.out({"error":"临时席位仅在当日竞价及交易时段开放"},status=400)
+                    with closing(connect()) as db:
+                        try:
+                            result = radar_seats.adjust(db,body["day"],body.get("symbol"),body.get("action"),read_excluded_codes(EXCLUDED_STOCKS))
+                        except ValueError as error:
+                            return self.out({"error":str(error)},status=400)
+                    return self.out(result)
                 if self.path == "/catalyst-scan":
                     try:
                         with closing(connect()) as db:
@@ -381,6 +406,8 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
     server.demand_executor = demand_worker
     server.stop_schedule = stop_schedule
     if auto_refresh:
+        from market_ladder.limit.runner import supervise as supervise_radar
+        Thread(target=supervise_radar,args=(db_path,stop_schedule),name="radar-supervisor",daemon=True).start()
         Thread(target=refresh.schedule, name="close-schedule", daemon=True).start()
     if auto_catalyst:
         server.catalyst_scheduler = Thread(target=catalyst_schedule.serve, name="catalyst-schedule",

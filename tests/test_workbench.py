@@ -147,7 +147,7 @@ class WorkbenchTests(unittest.TestCase):
             python=folder/".venv/bin/python"
             python.parent.mkdir(parents=True)
             script = {python:"#!/bin/sh\nexit 99\n",folder/"caffeinate":'#!/bin/sh\nexit "$CLOSE_CODE"\n',
-                      folder/"fake-health":'#!/bin/sh\nprintf \'{"version":10}\'\n',
+                      folder/"fake-health":'#!/bin/sh\nprintf \'{"version":11}\'\n',
                       folder/"open":'#!/bin/sh\nprintf "opened"\n'}
             for file,code in script.items():
                 file.write_text(code)

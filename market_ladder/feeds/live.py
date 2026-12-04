@@ -92,12 +92,17 @@ def tencent_point(symbol, row):
     return point(symbol, timestamp, "腾讯", row["close"], row["amount"], row["lots"], row["upper"], row["low"], row["high"], previous)
 
 
+def tdx_time(value):
+    hour,minute,second = str(value).split(":")
+    return dt.time.fromisoformat(f"{hour.zfill(2)}:{minute}:{second}")
+
+
 def tdx_point(symbol, row, day, static=None):
     previous = decimal(row.get("last_close"))
     if not previous or previous <= 0:
         return None
     try:
-        stamp = dt.datetime.combine(day, dt.time.fromisoformat(str(row.get("servertime"))), SHANGHAI).timestamp()
+        stamp = dt.datetime.combine(day, tdx_time(row.get("servertime")), SHANGHAI).timestamp()
     except ValueError:
         return None
     ref, upper = static or (previous, limit_price(previous, symbol))
@@ -110,7 +115,7 @@ def tdx_ready(row):
     if previous is None or previous <= 0:
         return False
     try:
-        return dt.time.fromisoformat(str(row.get("servertime"))) >= dt.time(9)
+        return tdx_time(row.get("servertime")) >= dt.time(9)
     except ValueError:
         return False
 
@@ -182,7 +187,7 @@ def tdx_close_quotes(provider, preferred, symbols):
         for offset in range(0, len(ordered), 80):
             rows = client.quotes([symbol[2:] for symbol in ordered[offset:offset+80]])
             for row in rows.to_dict("records"):
-                if not tdx_ready(row) or dt.time.fromisoformat(str(row["servertime"])) < dt.time(15):
+                if not tdx_ready(row) or tdx_time(row["servertime"]) < dt.time(15):
                     continue
                 if (decimal(row.get("amount")) or 0) <= 0:
                     continue
@@ -303,7 +308,7 @@ class QuotesFeed:
                         continue
                     if symbol == INDEX:
                         try:
-                            stamp = dt.datetime.combine(today,dt.time.fromisoformat(str(row.get("servertime"))),SHANGHAI).timestamp()
+                            stamp = dt.datetime.combine(today,tdx_time(row.get("servertime")),SHANGHAI).timestamp()
                         except ValueError:
                             continue
                         item = index_point(stamp,row.get("price"),row.get("last_close"),row.get("amount"),"通达信")

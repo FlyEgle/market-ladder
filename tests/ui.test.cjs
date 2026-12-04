@@ -68,6 +68,72 @@ function load(...files) {
   return {run, $, timers, env};
 }
 
+test('radar renders a Shanghai timestamp and links event stocks; expired polls cannot overwrite a switched tab', async () => {
+  const {run,$,env,timers}=load('limit-radar.js');
+  run("renderLimitEvents([{stamp:Date.parse('2026-12-04T09:30:02+08:00')/1000,symbol:'sh600001',name:'测试',kind:'触板',source:'回放'}])");
+  assert.match($('limit-events').innerHTML,/09:30:02/);
+  assert.match($('limit-events').innerHTML,/data-radar-stock="sh600001"/);
+  let finish;
+  env.workbenchRequest=()=>new Promise(resolve=>{finish=resolve});
+  env.liveLimits=null;
+  const waiting=run('pollLimitRadar(radarView.generation)');
+  run('++radarView.generation');
+  finish({ready:true,updated:123});
+  await waiting;
+  assert.equal(env.liveLimits,null);
+  assert.equal(timers.length,0);
+});
+
+test('radar highlights the relevant sentiment cards and clears warnings on recovery', () => {
+  const {run,$,env}=load('overview.js','limit-radar.js');
+  env.frame={ready:true,status:'盘中采集',coverage:{},metrics:{premium:-1,blowRate:.41}};
+  run('renderLimitMetrics(frame); renderLimitPanel(frame,true)');
+  const cards=$('kpis').innerHTML;
+  assert.equal((cards.match(/<article/g)||[]).length,5);
+  assert.match(cards,/炸板率 <span class="limit-warning">分歧拐点/);
+  assert.match(cards,/昨涨停溢价 <span class="limit-warning">情绪退潮<\/span><\/h2><strong class="down">/);
+  assert.match($('limit-sentiment').textContent,/分歧拐点.*情绪退潮/);
+  env.frame.metrics={premium:1,blowRate:.4};
+  run('renderLimitMetrics(frame); renderLimitPanel(frame,true)');
+  assert.match($('kpis').innerHTML,/昨涨停溢价<\/h2><strong class="up">/);
+  assert.equal($('limit-sentiment').hidden,true);
+  env.frame.metrics={premium:null,blowRate:null};
+  run('renderLimitMetrics(frame)');
+  assert.doesNotMatch($('kpis').innerHTML,/limit-warning|class="up"|class="down"/);
+});
+
+test('radar slows closed reports at the Shanghai cutoff and refreshes newly archived strengths', async () => {
+  const {run,env,timers}=load('limit-radar.js');
+  const closed={date:'2026-12-04',closePools:{sealed:true}};
+  env.closed=closed;
+  assert.equal(run("limitPollDelay(closed,Date.parse('2026-12-04T07:04:59Z'))"),3000);
+  assert.equal(run("limitPollDelay(closed,Date.parse('2026-12-04T07:05:00Z'))"),30000);
+  assert.equal(run("limitPollDelay({date:closed.date,closePools:{sealed:false}},Date.parse('2026-12-04T07:05:00Z'))"),3000);
+  let redraws=0;
+  env.overview=()=>{};
+  env.renderFilters=()=>redraws++;
+  env.liveLimits={...closed,ready:true,updated:123,status:'盘后补录',metrics:{},coverage:{}};
+  env.workbenchRequest=async()=>({...env.liveLimits,groupQuoteArchive:'new'});
+  await run('pollLimitRadar(radarView.generation)');
+  assert.equal(redraws,1);
+  assert.equal(timers.at(-1).delay,30000);
+});
+
+test('five KPI columns belong to the live overview and event sources stay together', () => {
+  const {run,$,env}=load('limit-radar.js');
+  Object.assign(env,{state:{limitLive:true},liveLimits:null,clearInterval:()=>{},overview:()=>{},
+    renderResearch:()=>{},renderFilters:()=>{}});
+  run("pollLimitRadar=()=>{}; syncLimitRadar('review')");
+  assert.equal($('kpis').getAttribute('data-columns'),'5');
+  assert.equal($('review-panels').firstElementChild,$('limit-panel'));
+  run("state.limitLive=false; syncLimitRadar('review')");
+  assert.equal($('kpis').hasAttribute('data-columns'),false);
+  assert.equal($('review-panels').firstElementChild,$('review-rankings'));
+  const css=fs.readFileSync(path.join(__dirname,'..','web','styles','panels.css'),'utf8');
+  assert.match(css,/\.kpis\[data-columns="5"\]\s*\{grid-template-columns:repeat\(5,/);
+  assert.match(css,/#limit-events small\s*\{white-space:nowrap/);
+});
+
 test('live tape reorders existing button nodes and updates their active children in place', () => {
   const {run, env} = load('workbench.js','tape-chart.js');
   const label = new Element('B','旧价格');
@@ -104,11 +170,13 @@ test('Top 100 opens a listed non-pool stock, and pulse renders eight metrics wit
   env.session = {seatBoard:[{symbol:'sh600000', name:'示例', code:'600000', lhb:{}}],
     capacity:[{symbol:'sh600000',name:'示例',code:'600000',themes:[],lhb:{listed:true,
       signals:[{style:'retail',label:'散户席位净买'}]}}],
-    pulse:{cycle:'存量抱团',change:1,premium:-2,index:{change:-1}}};
+    pulse:{cycle:'存量抱团',change:1,premium:-2,limitUp:31,limitDown:18,index:{change:-1}}};
   run('renderResearch(session)');
   assert.match($('capacity-rows').innerHTML,/data-stock="sh600000"/);
   assert.match($('capacity-rows').innerHTML,/data-style="retail"/);
   assert.equal(($('pulse-metrics').innerHTML.match(/<strong\b/g)||[]).length,8);
+  assert.match($('pulse-metrics').innerHTML,/<b class="up">31<\/b>.*?<b class="down">18<\/b>/);
+  assert.equal($('pulse-index-text').className,'down');
   assert.match($('pulse-metrics').innerHTML,/class="up".*class="down"/);
   assert.deepEqual(Array.from(run("['增量主升','存量抱团','退潮防守','待归档'].map(cycleTone)")),
     ['hot','mixed','cold','neutral']);
@@ -308,12 +376,19 @@ test('intraday amount ceiling ignores opening and closing auction spikes', () =>
   assert.equal(run("chartAmountCeiling([['2026-12-02',0,0,0,0,900]],false)"),900);
 });
 
+test('closed and developing tape bars use the current chart palette for their direction', () => {
+  const {run} = load('workbench.js','tape-chart.js');
+  const colors = run(`tapeVolumes([[600,{last:11,amount:50}]], [[600,11]], {slot:601,price:10,amount:80},
+    slot=>slot,10,{volumeUp:'rise',volumeDown:'fall'}).map(bar=>bar.color)`);
+  assert.deepEqual([...colors],['rise','fall']);
+});
+
 test('the unclosed minute grows at the same right-edge slot without duplicating a column', () => {
   const {run} = load('workbench.js','tape-chart.js');
   const values=run(`(()=> {
     const minute=[[600,10,null,50],[601,10.2,null,200]];
     const rows=[[600,{last:10,amount:50}],[601,{last:10.2,amount:200}]];
-    return [100,160].map(amount=>tapeVolumes(rows,minute,{slot:601,amount,price:10.2},n=>n,10)
+    return [100,160].map(amount=>tapeVolumes(rows,minute,{slot:601,amount,price:10.2},n=>n,10,{volumeUp:'up',volumeDown:'down'})
       .map(row=>[row.time,row.value]));
   })()`);
   assert.equal(JSON.stringify(values),'[[[600,50],[601,100]],[[600,50],[601,160]]]');

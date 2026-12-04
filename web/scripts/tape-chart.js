@@ -29,15 +29,15 @@ function tapeMarkers(events, at, color) {
     time:at(slot),position:'aboveBar',color,shape:marker.shape,text:[...marker.labels].join(' / ')}));
 }
 
-function tapeVolumes(rows, minute, partial, at, base) {
+function tapeVolumes(rows, minute, partial, at, base, palette) {
   const volumes=rows.flatMap(([time,e],i)=>Number.isFinite(e.amount) ?
-    [{time,value:e.amount,color:e.last >= (rows[i-1]?.[1].last ?? base) ? '#c4505e99' : '#13957d99'}]:[]);
+    [{time,value:e.amount,color:e.last >= (rows[i-1]?.[1].last ?? base) ? palette.volumeUp : palette.volumeDown}]:[]);
   if (partial && Number.isFinite(partial.amount)) {
     const time=at(partial.slot);
     const lastClose=minute.filter(row=>row[0]<partial.slot).at(-1)?.[1] ?? base;
     const index=volumes.findIndex(row=>row.time===time);
     if (index>=0) volumes.splice(index,1);
-    volumes.push({time,value:partial.amount,color:partial.price>=lastClose?'#c4505e99':'#13957d99'});
+    volumes.push({time,value:partial.amount,color:partial.price>=lastClose ? palette.volumeUp : palette.volumeDown});
     volumes.sort((a,b)=>a.time-b.time);
   }
   return volumes;
@@ -60,8 +60,8 @@ function paintTapeChart() {
   const layout = {background:{type:L.ColorType.Solid,color:palette.card},textColor:palette.quiet};
   if (!tapeChart.api) {
     const api=L.createChart(tapeCanvas,{width,height,layout,
-      leftPriceScale:{visible:true,scaleMargins:{top:.15,bottom:.36}},
-      rightPriceScale:{visible:true,scaleMargins:{top:.15,bottom:.36}},
+      leftPriceScale:{visible:true,entireTextOnly:true,scaleMargins:{top:.15,bottom:.36}},
+      rightPriceScale:{visible:true,entireTextOnly:true,scaleMargins:{top:.15,bottom:.36}},
       handleScroll:false,handleScale:false,
       timeScale:{visible:false,timeVisible:true,secondsVisible:false,fixLeftEdge:true,fixRightEdge:true,uniformDistribution:true,tickMarkMaxCharacterLength:8,
         tickMarkFormatter:stamp=>tapeClock.format(stamp*1000).slice(0,5)},
@@ -122,7 +122,7 @@ function paintTapeChart() {
     const time=at(slot), point=points.get(time);
     return Number.isFinite(point?.last) ? {time,value:(point.last/base-1)*100} : {time};
   }));
-  chart.volume.setData(tapeVolumes(rows,data.minute,partial,at,base));
+  chart.volume.setData(tapeVolumes(rows,data.minute,partial,at,base,palette));
   chart.median.setData(data.median.map(([slot,value])=>({time:at(slot),value})));
   chart.priceSeries.setMarkers(tapeMarkers(data.events,at,palette.red));
   if (!chart.zero || chart.symbol!==row.symbol || chart.base!==base || chart.theme!==wb.theme) {

@@ -38,6 +38,21 @@ _SCHEMA = """
 
 
         CREATE TABLE IF NOT EXISTS sprite_sessions (day TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS intraday_limit (
+            day TEXT NOT NULL, symbol TEXT NOT NULL, state TEXT NOT NULL, first_touch REAL,
+            first_seal REAL, last_seal REAL, open_count INTEGER NOT NULL, seal_peak REAL, seal_now REAL,
+            board_level INTEGER NOT NULL, concepts TEXT NOT NULL, updated REAL NOT NULL, payload TEXT NOT NULL,
+            PRIMARY KEY(day,symbol));
+        CREATE TABLE IF NOT EXISTS intraday_limit_event (
+            id INTEGER PRIMARY KEY, day TEXT NOT NULL, symbol TEXT NOT NULL, stamp REAL NOT NULL,
+            kind TEXT NOT NULL, source TEXT NOT NULL, payload TEXT NOT NULL,
+            UNIQUE(day,symbol,stamp,kind));
+        CREATE INDEX IF NOT EXISTS limit_day_events ON intraday_limit_event(day,stamp,id);
+        CREATE TABLE IF NOT EXISTS limit_radar_day (day TEXT PRIMARY KEY, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS limit_radar_alert (
+            day TEXT NOT NULL, key TEXT NOT NULL, members TEXT, PRIMARY KEY(day,key));
+        CREATE TABLE IF NOT EXISTS limit_radar_seat (
+            day TEXT NOT NULL, symbol TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(day,symbol));
         CREATE TABLE IF NOT EXISTS sprite_warm_attempt (
             day TEXT NOT NULL, symbol TEXT NOT NULL, PRIMARY KEY(day,symbol));
         CREATE TABLE IF NOT EXISTS sprite_bars (
@@ -115,6 +130,7 @@ def initialize(db):
     ensure_column(db, "sprite_alert_jobs", "priority", "INTEGER NOT NULL DEFAULT 0")
     ensure_column(db, "sprite_card_delivery", "priority", "INTEGER NOT NULL DEFAULT 0")
     ensure_column(db, "lhb_seat_alias", "style", "TEXT NOT NULL DEFAULT ''")
+    ensure_column(db, "limit_radar_alert", "members", "TEXT")
 
 
 def open_database(path):

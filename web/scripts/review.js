@@ -3,7 +3,8 @@ function chartPalette() {
   const style=getComputedStyle(document.documentElement);
   const get=key=>style.getPropertyValue(key).trim();
   return {card:get('--card'),quiet:get('--quiet'),line:get('--line'),red:get('--red'),price:get('--tape-price'),
-    vwap:get('--tape-vwap'),median:get('--tape-median'),index:get('--tape-index')};
+    vwap:get('--tape-vwap'),median:get('--tape-median'),index:get('--tape-index'),
+    volumeUp:get('--chart-volume-up'),volumeDown:get('--chart-volume-down')};
 }
 
 function lhbLabel(entry) {
@@ -183,11 +184,12 @@ function renderResearch(session) {
   $('pulse-cycle').dataset.tone = cycleTone(p?.cycle);
   $('pulse-position').textContent=p ? p.position+(p.basis?' · '+p.basis:'') : '等待市场快照';
   $('pulse-index-text').textContent=currentIndex.close ? price(currentIndex.close)+'  '+pct(currentIndex.change) : '暂无同日指数行情';
+  $('pulse-index-text').className=currentIndex.change>0 ? 'up' : currentIndex.change<0 ? 'down' : '';
   const metrics=[
     [p?.full?'沪深 A 股成交额':'沪深已覆盖成交额', money(p?.amount),p?.expected ? '覆盖 '+value(p.coverage)+' / '+value(p.expected) : ''],
     ['较前日量能',pct(p?.change),p?.change==null?'可比样本待补':'同范围收盘快照',p?.change],
-    ['涨停 / 跌停',p ? p.limitUp+' / '+p.limitDown : '—',p && !p.full ? '跌停为报价样本' : ''],
-    ['涨家 / 跌家',p ? value(p.up)+' / '+value(p.down) : '—','同日快照'],
+    ['涨停 / 跌停',p ? [p.limitUp,p.limitDown] : '—',p && !p.full ? '跌停为报价样本' : ''],
+    ['涨家 / 跌家',p ? [p.up,p.down] : '—','同日快照'],
     ['炸板率',p?.blowRate!=null?(p.blowRate*100).toFixed(1)+'%':'—',p?.touched ? p.opened+' 炸板 / '+p.touched+' 触板' : ''],
     ['昨涨停溢价',pct(p?.premium),p?.previousCount ? '有效 '+p.premiumCount+' / '+p.previousCount : '前日档待补',p?.premium],
     ['连板晋级率',p?.promotion!=null?(p.promotion*100).toFixed(1)+'%':'—',
@@ -195,7 +197,9 @@ function renderResearch(session) {
     ['深成指涨跌',pct(currentIndex.change),currentIndex.close ? '收 ' + price(currentIndex.close) : '指数待补',currentIndex.change],
   ];
   $('pulse-metrics').innerHTML=metrics.map(([label,amount,hint,direction]) =>
-    '<div><small>'+esc(label)+'</small><strong class="'+(direction>0?'up':direction<0?'down':'')+'">'+esc(amount)+
+    '<div><small>'+esc(label)+'</small><strong class="'+(direction>0?'up':direction<0?'down':'')+'">'+(Array.isArray(amount)
+      ? '<b class="up">'+esc(value(amount[0]))+'</b><i class="pair-divider"> / </i><b class="down">'+esc(value(amount[1]))+'</b>'
+      : esc(amount))+
     '</strong><span>'+esc(hint)+'</span></div>').join('');
   const ordered=new Map((session?.groups||[]).map((row,i)=>[row.name,i]));
   const caps=session?.capacity||[];
@@ -229,7 +233,7 @@ function drawReviewIndex() {
   const layout={background:{type:lib.ColorType.Solid,color:palette.card},textColor:palette.quiet};
   if (!researchChart.api) {
     researchChart.api=lib.createChart(container,{width:container.clientWidth,height:container.clientHeight,layout,
-      grid:{vertLines:{visible:false},horzLines:{color:palette.line}},rightPriceScale:{scaleMargins:{top:.19,bottom:.13},minimumWidth:68},
+      grid:{vertLines:{visible:false},horzLines:{color:palette.line}},rightPriceScale:{entireTextOnly:true,scaleMargins:{top:.19,bottom:.13},minimumWidth:68},
       timeScale:{timeVisible:false,secondsVisible:false,tickMarkFormatter:time=>typeof time==='number' ?
         new Date(time*1000).toLocaleTimeString('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'}) : null}});
     researchChart.series=researchChart.api.addLineSeries({color:palette.price,lineWidth:2,priceLineVisible:false});

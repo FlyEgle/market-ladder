@@ -10,7 +10,9 @@ const money = (n) => typeof n !== 'number' ? '—' : Math.abs(n) >= 1e8 ? (n / 1
 const price = (n) => typeof n === 'number' ? n.toFixed(2) : '—';
 const pct = (n) => typeof n === 'number' ? (n >= 0 ? '+' : '') + n.toFixed(2) + '%' : '—';
 const cleanIndustry = (name) => (name || '').replace(/^[A-Z]\d{2}\s*/, '') || '—';
-const selected = () => data.find((item) => item.date === state.day);
+let liveLimits = null;
+const reviewing = () => !['#watch','#catalyst','#sprite','#settings','#lhb'].includes(location.hash);
+const selected = () => state.limitLive && reviewing() ? liveLimits : data.find((item) => item.date === state.day);
 const levelName = (count) => count === 1 ? '首板' : count + '连板';
 const rowLevel = (row) => row.streakLowerBound ? row.streak + '+板' : levelName(row.streak);
 const pending = '<div class="empty">尚无当日归档。</div>';
@@ -34,4 +36,5 @@ function syncNav() {
   if (target === '#stocks' || target === '#sectors' || target === '#ladder') $(target.slice(1))?.scrollIntoView();
   else window.scrollTo(0,0);
   openWorkbenchPage(page);
+  if (typeof syncLimitRadar === 'function') syncLimitRadar(page);
 }

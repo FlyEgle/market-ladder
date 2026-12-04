@@ -371,6 +371,8 @@ def collect(args, db, excluded_codes, *, historical=False):
         session["marketQuotes"] = matching_quotes(raw, market_universe, day.isoformat())
         session["marketExpected"] = len(market_universe)
         report_refresh(args, "涨停价已复核，正在汇总板块、龙虎榜和风险信息")
+        from market_ladder.limit.store import reconcile
+        reconcile(db,session,annotations)
         return enrich_review(db, session, bs, args.previous_pool, excluded_codes)
     finally:
         td_executor.shutdown(wait=False, cancel_futures=True)

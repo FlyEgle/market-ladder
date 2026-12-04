@@ -23,6 +23,11 @@ MAX_ATTEMPTS = 4
 
 def event_cards(events, stocks):
     covered = set()
+    radar = [line for event in events if event.get("kind")=="涨停雷达摘要" for line in event["lines"]]
+    for i in range(0,len(radar),12):
+        lines = radar[i:i+12]
+        key = hashlib.sha256(json.dumps(lines,ensure_ascii=False).encode()).hexdigest()
+        yield "limit:"+key,card("盘中涨停雷达",["\n".join(safe(line)[:260] for line in lines)])
     for event in events:
         if "card" in event:
             yield event["id"], event["card"]

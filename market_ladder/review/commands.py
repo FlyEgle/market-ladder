@@ -12,6 +12,7 @@ from market_ladder.core.db import open_database
 from market_ladder.core.settings import read_excluded_codes
 from market_ladder.feeds.market import market_board, risky_name
 from market_ladder.paths import DATABASE, EXCLUDED_STOCKS, OFFLINE_PAGE
+from market_ladder.limit.store import update_archived_groups
 from market_ladder.review.collector import ArchiveBusy, ArchiveDeferred, NonTradingDay, archive_lock, collect, report_refresh
 from market_ladder.review.close_inputs import load_quote_folder, preferred_tdx, valid_close_quote
 from market_ladder.review.lhb import alias_styles, record_seats, seat_flow_labels, sync_aliases
@@ -160,6 +161,7 @@ def run_command(args, excluded_codes):
                 db.execute("INSERT INTO session VALUES(?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload",
                            (session["date"], json.dumps(session, ensure_ascii=False)))
                 if args.command in ("refresh", "backfill"):
+                    update_archived_groups(db, session)
                     record_seats(db, session["date"], public_seat_board(session, excluded_codes))
                 if pool is not None:
                     db.execute("INSERT INTO observation_pool VALUES(?,?,?) ON CONFLICT(source_day) DO UPDATE SET "

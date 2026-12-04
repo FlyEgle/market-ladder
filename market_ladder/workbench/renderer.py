@@ -13,7 +13,7 @@ from market_ladder.watch.selector import amount_median
 STYLES = ("base.css", "panels.css")
 SCRIPTS = (
     "core.js", "overview.js", "industry-cloud.js", "stock-dialog.js", "stock-chart.js",
-    "watch.js", "review.js", "catalyst.js", "personal.js", "workbench.js", "tape-chart.js", "start.js",
+    "watch.js", "review.js", "catalyst.js", "personal.js", "workbench.js", "tape-chart.js", "limit-radar.js", "start.js",
 )
 
 

@@ -1,8 +1,11 @@
-function kpi(label, metric, comment) {
-  return '<article class="kpi"><h2>' + esc(label) + '</h2><strong>' + esc(metric) + '</strong><small>' + esc(comment) + '</small></article>';
+function kpi(label, metric, comment, {tone='',warning=''}={}) {
+  const badge = warning ? ' <span class="limit-warning">'+esc(warning)+'</span>' : '';
+  return '<article class="kpi"><h2>' + esc(label) + badge + '</h2><strong'+
+    (tone ? ' class="'+esc(tone)+'"' : '')+'>' + esc(metric) + '</strong><small>' + esc(comment) + '</small></article>';
 }
 
 function overview(session) {
+  if (state.limitLive && reviewing()) return renderLimitMetrics(session);
   const stocks = session?.stocks || [], groups = session?.groups || [];
   const height = Math.max(0, ...stocks.map(row => row.streak));
   const top = stocks.filter(row => row.streak === height);
@@ -54,8 +57,10 @@ function renderBoards(session) {
   $('boards').innerHTML = rows.length ? heads + rows.map((row, i) =>
     '<button class="board-item" data-group="' + esc(row.key) + '" aria-pressed="' + (state.group === row.key) + '">' +
     '<span class="board-name"><small class="rank">' + (i + 1) + '</small>' + esc(row.name) +
-    (row.pure ? '<small class="theme-tag">主线</small>' : '') + '</span><span class="board-gain ' + (row.average >= 0 ? 'up' : 'down') + '">' + pct(row.average) +
+    (row.pure ? '<small class="theme-tag">主线</small>' : '') + '</span><span class="board-gain ' + (row.average > 0 ? 'up' : row.average < 0 ? 'down' : '') + '">' + pct(row.average) +
     '</span><span class="board-count">' + row.count + ' 只 / ' + (row.ratio == null ? '—' : (100 * row.ratio).toFixed(1) + '%') +
+    (Number.isFinite(row.ratio) ? '<span class="board-share" aria-hidden="true"><i style="width:' +
+      Math.min(100,Math.max(0,row.ratio*100)) + '%"></i></span>' : '') +
     '</span><span class="board-lead">' + esc(row.leader?.name || '—') + '</span></button>'
   ).join('') : session ? '<div class="empty">' +
     (session.issues.some(item => item.label.includes('通达信')) ? '通达信概念成分待核验。' : '本日未匹配到有确认涨停的概念。') + '</div>' : pending;
@@ -148,7 +153,8 @@ function renderFilters() {
 }
 
 function detail(symbol, feed, session = selected(), initialPeriod = 'intraday') {
-  const archived = session?.stocks.find(item => item.symbol === symbol);
+  const archived = session?.stocks.find(item => item.symbol === symbol) ||
+    (session?.broken || session?.limitRadar?.broken || []).find(item => item.symbol === symbol);
   const watched = session?.observation?.stocks.find(item => item.symbol === symbol);
   const listed = session?.seatBoard?.find(item => item.symbol === symbol);
   if (archived || watched || listed) openStockDetail({...listed, ...watched, ...archived,

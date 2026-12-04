@@ -209,6 +209,11 @@ class Tape:
             self.opened.discard(point.symbol)
         emitted = []
         for event in signals:
+            if self.stocks[point.symbol].get("radarTemporary") and event["kind"] != RESEAL:
+                if event["kind"] == IGNITION and was_open and anchor60 and anchor60.price < anchor60.vwap:
+                    event = {**event,"kind":"弱转强","stage":"开板后重上均价线"}
+                else:
+                    continue
             key = (point.symbol, event["kind"])
             if point.timestamp - self.cooldowns.get(key, 0) >= COOLDOWN:
                 self.cooldowns[key] = point.timestamp

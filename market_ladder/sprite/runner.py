@@ -26,6 +26,7 @@ from market_ladder.sprite.resonance import IndexQuote, IndexTape, RESONANCE, Sec
 from market_ladder.feeds.market import SHANGHAI, api_rows, bao_connection
 from market_ladder.sprite.feishu import configuration, sending_enabled
 from market_ladder.watch.adjustments import WATCH_POOL_LIMIT, read_pool
+from market_ladder.limit.seats import extend_pool
 from market_ladder.sprite.alerts import AlertWorker, auction_card
 from market_ladder.feeds.live import QuotesFeed, restore_primary
 from market_ladder.sprite.engine import Tape
@@ -48,11 +49,13 @@ POOL_CHECK_SECONDS = 6
 
 
 def load_pool(db, day):
-    pool = read_pool(db, read_excluded_codes(EXCLUDED_STOCKS), target=day.isoformat())
+    excluded = read_excluded_codes(EXCLUDED_STOCKS)
+    pool = read_pool(db, excluded, target=day.isoformat())
+    if pool and len(pool["stocks"]) > WATCH_POOL_LIMIT:
+        raise RuntimeError(f"观察池超过 {WATCH_POOL_LIMIT} 只监控上限，请先移出旧票")
+    pool = extend_pool(db,pool,day.isoformat(),excluded)
     if not pool or not pool["stocks"]:
         raise RuntimeError(f"{day} 没有可监控的观察池")
-    if len(pool["stocks"]) > WATCH_POOL_LIMIT:
-        raise RuntimeError(f"观察池超过 {WATCH_POOL_LIMIT} 只监控上限，请先移出旧票")
     if len({row["symbol"] for row in pool["stocks"]}) != len(pool["stocks"]):
         raise RuntimeError("观察池证券代码重复")
     return pool
@@ -363,6 +366,7 @@ def start_monitor(db, args, pool, view):
 
 def supervise(db, args, view, pinned_day):
     finished = None
+    idle_sender = None
     snapshot_key = None
     retry_day = None
     retry_at = 0
@@ -380,6 +384,15 @@ def supervise(db, args, view, pinned_day):
                 pool = load_pool(db, active_day)
             except RuntimeError:
                 pool = None
+            radar_only = (args.command=="run" and not pool and active_day==now.date()
+                          and dt.time(9,25)<=now.time()<dt.time(15,5))
+            if radar_only and idle_sender is None:
+                def destination():
+                    return configuration(args.db) if sending_enabled(args.db,default=args.send) else (None,"")
+                idle_sender = AlertWorker(args.db,active_day.isoformat(),[],channel=destination)
+            elif not radar_only and idle_sender is not None:
+                idle_sender.close()
+                idle_sender = None
             key = (active_day, pool_revision(pool))
             if snapshot_key != key:
                 phase = "等待监控时段" if pool else "等待今日观察池"

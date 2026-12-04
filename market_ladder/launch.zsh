@@ -31,7 +31,7 @@ refresh_workbench() {
     *) exit $refresh_status ;;
   esac
   if health=$(/usr/bin/curl -fsS --max-time 1 http://127.0.0.1:8766/health 2>/dev/null); then
-    if [[ $health == '{"version":10}' ]]; then
+    if [[ $health == '{"version":11}' ]]; then
       open http://127.0.0.1:8766/
     else
       print '8766 端口仍在运行旧版工作台，请关闭旧版终端后重开。'
@@ -51,7 +51,7 @@ start_workbench() {
     exec .venv/bin/python -m market_ladder "$@"
   fi
   if [[ $# == 0 ]] && health=$(/usr/bin/curl -fsS --max-time 1 http://127.0.0.1:8766/health 2>/dev/null); then
-    if [[ $health == '{"version":10}' ]]; then
+    if [[ $health == '{"version":11}' ]]; then
       exec open http://127.0.0.1:8766/#sprite
     fi
     print '8766 端口仍在运行旧版工作台，请关闭旧版终端后重开。'

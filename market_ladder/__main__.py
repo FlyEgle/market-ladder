@@ -11,7 +11,7 @@ SPRITE = ("prepare", "run", "serve", "replay", "cards")
 def main(argv=None):
     args = sys.argv[1:] if argv is None else argv
     parser = argparse.ArgumentParser(prog="market_ladder", description=__doc__)
-    parser.add_argument("command", choices=(*REVIEW, *SPRITE, "catalyst", "stock-detail"))
+    parser.add_argument("command", choices=(*REVIEW, *SPRITE, "catalyst", "stock-detail","limit-radar"))
     front = args[:1] if args else ["--help"]
     command = parser.parse_args(front).command
     if command in REVIEW:
@@ -33,6 +33,9 @@ def main(argv=None):
             commands.main(args)
         except (RuntimeError, ValueError, OSError) as error:
             raise SystemExit(str(error)) from None
+    elif command == "limit-radar":
+        from market_ladder.limit.runner import main as run_radar
+        run_radar(args[1:])
     elif command == "catalyst":
         from market_ladder.catalyst.commands import main as run_catalyst
 

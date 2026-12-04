@@ -1,0 +1,142 @@
+"""Atomic radar checkpoints, event tape and closing reconciliation."""
+import json
+
+from market_ladder.limit.engine import BROKEN, SEALED
+from market_ladder.limit.alerts import recent_members, same_wave
+from market_ladder.review.close_inputs import seal_value
+from market_ladder.review.sectors import rank_groups
+
+
+def encode(obj):
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+
+
+COLUMNS = ("day","symbol","state","first_touch","first_seal","last_seal","open_count","seal_peak",
+           "seal_now","board_level","concepts","updated","payload")
+
+
+def restore(db, radar):
+    for symbol, raw in db.execute("SELECT symbol,payload FROM intraday_limit WHERE day=?", (radar.day,)):
+        if symbol in radar.universe:
+            radar.rows[symbol] = json.loads(raw)
+            radar.hot.add(symbol)
+
+
+def add_close_groups(frame, session):
+    """Re-rank the closing view with same-date constituent quotes, keeping tape coverage intact."""
+    if (frame.get("status") not in ("盘后补录","收盘核验") or session.get("date") != frame["date"]
+            or not session.get("membership") or not session.get("marketQuotes")):
+        return False
+    stocks = [dict(stock, groups=[]) for stock in frame["stocks"]]
+    groups = rank_groups(session["membership"], stocks, session["marketQuotes"])
+    if not any(group["sample"] for group in groups):
+        return False
+    frame.update(stocks=stocks, groups=groups, groupQuoteArchive=session.get("captured") or session["date"])
+    return True
+
+
+def update_archived_groups(db, session):
+    saved = db.execute("SELECT payload FROM limit_radar_day WHERE day=?", (session["date"],)).fetchone()
+    if saved:
+        frame = json.loads(saved[0])
+        if add_close_groups(frame, session):
+            db.execute("UPDATE limit_radar_day SET payload=? WHERE day=?", (encode(frame),session["date"]))
+
+
+def record_notices(db, day, frame, alerts):
+    prior_waves = None
+    lines = []
+    for key, line in alerts:
+        members = None
+        if key.startswith("sector:"):
+            if prior_waves is None:
+                prior_waves = [set(json.loads(raw)) for raw, in db.execute(
+                    "SELECT members FROM limit_radar_alert WHERE day=? AND members IS NOT NULL", (day,))]
+                sectors = {g["name"]:g for g in frame["sectors"]}
+            symbols = set(recent_members(sectors[key.removeprefix("sector:")],frame["updated"]))
+            if any(same_wave(symbols, prior) for prior in prior_waves):
+                continue
+            members = encode(sorted(symbols))
+        inserted = db.execute("INSERT OR IGNORE INTO limit_radar_alert(day,key,members) VALUES(?,?,?)",
+                              (day,key,members)).rowcount
+        if inserted:
+            lines.append(line)
+            if members is not None:
+                prior_waves.append(symbols)
+    return lines
+
+
+def flush(db, radar, frame=None, alerts=()):
+    from market_ladder.sprite.store import queue_alerts
+    records = []
+    for symbol in radar.dirty:
+        row = radar.rows[symbol]
+        values = {**row,"day":radar.day,"concepts":encode(row["concepts"]),"payload":encode(row)}
+        records.append(tuple(values[k] for k in COLUMNS))
+    with db:
+        db.executemany("INSERT OR REPLACE INTO intraday_limit VALUES("+",".join("?" for _ in COLUMNS)+")", records)
+        db.executemany("""INSERT OR IGNORE INTO intraday_limit_event
+            (day,symbol,stamp,kind,source,payload) VALUES(?,?,?,?,?,?)""", (
+            (radar.day,e["symbol"],e["stamp"],e["kind"],e["source"],encode(e)) for e in radar.events))
+        if frame is not None:
+            db.execute("INSERT OR REPLACE INTO limit_radar_day VALUES(?,?)",(radar.day,encode(frame)))
+        lines = record_notices(db,radar.day,frame,alerts)
+        if lines:
+            queue_alerts(db,radar.day,[{"kind":"涨停雷达摘要","lines":lines}])
+    radar.events.clear()
+    radar.dirty.clear()
+
+
+def event_tape(db, day, recent=False):
+    order = "DESC" if recent else "ASC"
+    sql = f"SELECT payload FROM intraday_limit_event WHERE day=? ORDER BY stamp {order},id {order}"
+    return [json.loads(raw) for raw, in db.execute(sql+(" LIMIT 60" if recent else ""), (day,))]
+
+
+def report(db, day, *, timeline=False):
+    row = db.execute("SELECT payload FROM limit_radar_day WHERE day=?", (day,)).fetchone()
+    result = json.loads(row[0]) if row else {"date":day,"ready":False,"stocks":[],"broken":[],"groups":[],
+                                             "metrics":{},"sectors":[],"coverage":{},"issues":[]}
+    result["events"] = event_tape(db,day,recent=not timeline)
+    result["seats"] = [s for s, in db.execute("SELECT symbol FROM limit_radar_seat WHERE day=? ORDER BY symbol",(day,))]
+    return result
+
+
+def reconcile(db, session, annotations):
+    day = session["date"]
+    frame = report(db,day,timeline=True)
+    if not frame.get("ready"):
+        return
+    by_symbol = {r["symbol"]:r for r in frame["stocks"]+frame["broken"]}
+    sealed = {s["symbol"] for s in session["stocks"]}
+    conflicts = {}
+    for stock in session["stocks"]:
+        symbol = stock["symbol"]
+        row = by_symbol.get(symbol)
+        if not row:
+            if frame.get("closePools",{}).get("sealed"):
+                conflicts[symbol] = "收盘定榜与雷达封板池名单不符"
+            continue
+        evidence = annotations.get(stock["code"],{})
+        fbt = seal_value(evidence.get("fbt"))
+        opens = evidence.get("zbc")
+        if ((row["firstSeal"] and fbt and row["firstSeal"]!=fbt)
+                or (opens is not None and int(opens)!=row["openTimes"])
+                or row["state"] in BROKEN):
+            conflicts[symbol] = "首封、开板次数或收盘状态存在分歧"
+        if row["firstSeal"]:
+            stock["firstSeal"] = row["firstSeal"]
+        stock["openTimes"] = row["openTimes"]
+    for r in frame["stocks"]:
+        if r["state"]=="封板收盘" and r["symbol"] not in sealed:
+            conflicts[r["symbol"]] = "雷达封板收盘与定榜范围或核价不符"
+    for r in by_symbol.values():
+        east = r.get("eastClose")
+        if east and ((east["state"]=="sealed") != (r["state"] in SEALED) or
+                     east["openTimes"] is not None and east["openTimes"]!=r["openTimes"]):
+            conflicts[r["symbol"]] = "盘中实录与东财收盘池有分歧"
+    if conflicts:
+        session["issues"].append({"label":"盘中实录与收盘定榜待复核 · "+"、".join(s[2:] for s in conflicts),"count":len(conflicts)})
+    session["limitRadar"] = {k:frame[k] for k in ("broken","sectors","events","captured","metrics")}
+    session["limitRadar"]["conflicts"] = conflicts
+    session["stocks"].sort(key=lambda r:(-r["streak"],r.get("firstSeal") or "99",-r["amount"],r["code"]))
