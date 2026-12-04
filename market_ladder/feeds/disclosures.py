@@ -8,23 +8,27 @@ from email.utils import parsedate_to_datetime
 import io
 import re
 import time
+from threading import Lock
 from urllib.parse import urlencode
 from urllib.parse import urljoin, urlsplit
 
 import requests
+from urllib3.util import Timeout
 
 from market_ladder.feeds.market import QQUOTE, SHANGHAI, decimal, market_board, quote_records
 
+HOT_LOCK = Lock()
 CN = "https://www.cninfo.com.cn"
 CN_NOTICE = f"{CN}/new/hisAnnouncement/query"
 CN_PDF = "https://static.cninfo.com.cn/"
+PDF_PAGE_LIMIT = 24
 CN_PAGE = f"{CN}/new/commonUrl?url=disclosure/list/search"
 CLS = "https://www.cls.cn"
 CLS_FIELDS = {"app": "CailianpressWeb", "os": "web", "sv": "8.7.9"}
-OVERSEAS = ("usIXIC", "usINX", "fuCL", "hf_XAU", "hf_CAD")
+OVERSEAS = ("usIXIC", "usINX", "fuCL", "hf_XAU", "hf_XAG", "hf_CAD")
 KEYWORDS = ("业绩预告", "业绩快报", "业绩预增", "重大合同", "中标", "控制权", "重组",
-            "回购", "增持", "立案", "退市", "澄清")
-RISK_KEYWORDS = ("立案", "退市", "澄清", "取消中标", "终止")
+            "回购注销", "增持", "立案", "退市", "澄清", "收购", "股权转让", "问询函", "诉讼", "仲裁", "宣判", "判赔", "赔偿风险", "资产冻结", "诈骗案")
+RISK_KEYWORDS = ("立案", "退市", "澄清", "取消中标", "终止", "问询函", "监管工作函", "诉讼", "仲裁", "宣判", "判赔", "赔偿风险", "资产冻结", "诈骗案")
 UA = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 Chrome/131.0 Safari/537.36"
 
 
@@ -116,7 +120,7 @@ class Feed:
         remaining = max(.2, self.deadline - time.monotonic())
         try:
             with self.http.request("POST" if form is not None else "GET", url, data=form, params=params,
-                                   headers=headers, timeout=(min(3, remaining), min(4, remaining)),
+                                   headers=headers, timeout=Timeout(total=remaining, connect=3, read=4),
                                    stream=True, allow_redirects=False) as response:
                 if response.status_code in (403, 429):
                     raise Restricted(f"HTTP {response.status_code}，暂停该源", response.headers.get("Retry-After"))
@@ -213,7 +217,11 @@ def pdf_text(feed, url):
     from pypdf.errors import PyPdfError
     try:
         reader = PdfReader(io.BytesIO(data))
-        strings = [page.extract_text() or "" for page in reader.pages[:8]]
+        pages = reader.pages
+        if len(pages) > PDF_PAGE_LIMIT:
+            # The contract and impact sections can follow long financial tables.
+            pages = [*pages[:12], *pages[-12:]]
+        strings = [page.extract_text() or "" for page in pages]
     except (PyPdfError, ValueError, TypeError, IndexError):
         raise SourceError("PDF 文本暂无法读取") from None
     value = "\n".join(strings).strip()
@@ -319,29 +327,43 @@ def cls_electric(start, *, max_pages=12):
     return list(found.values()), {**result, "retryAt": retry_at} if retry_at else result
 
 
+def tencent_market_fields(data):
+    return re.findall(r'v_([^=\s]+)="([^"]*)"', data.decode("gb18030", errors="replace"))
+
+
+def tencent_us_quote(fields):
+    from zoneinfo import ZoneInfo
+    timestamp = dt.datetime.fromisoformat(fields[30]).replace(tzinfo=ZoneInfo("America/New_York"))
+    return timestamp, decimal(fields[3]), decimal(fields[4])
+
+
 def overseas_rows(data, now):
     from zoneinfo import ZoneInfo
     rows = []
-    for code, value in re.findall(r'v_([^=\s]+)="([^"]*)"', data.decode("gb18030", errors="replace")):
+    for code, value in tencent_market_fields(data):
         if code not in OVERSEAS:
             continue
         try:
             if "~" in value:
                 fields = value.split("~")
-                name, last, prior = fields[1], decimal(fields[3]), decimal(fields[4])
-                stamp = dt.datetime.fromisoformat(fields[30]).replace(tzinfo=ZoneInfo("America/New_York"))
+                name = fields[1]
+                stamp, last, prior = tencent_us_quote(fields)
                 delayed = fields[0] == "delay"
             else:
                 fields = value.split(",")
                 name, last, prior = fields[13], decimal(fields[0]), decimal(fields[7])
                 stamp = dt.datetime.fromisoformat(f"{fields[12]}T{fields[6]}").replace(tzinfo=SHANGHAI)
                 delayed = None
+            eastern = now.astimezone(ZoneInfo("America/New_York"))
+            quote_mode = ("延时快照" if delayed else "实时快照") if eastern.weekday() < 5 and dt.time(9,30) <= eastern.time() < dt.time(16) else "最近报价"
+            if code.startswith("us") and stamp.astimezone(ZoneInfo("America/New_York")).time() >= dt.time(16):
+                quote_mode = "美股收盘"
             age = now - stamp
             if not (last and prior and min(last, prior) > 0 and dt.timedelta(minutes=-5) <= age <= dt.timedelta(days=5)):
                 continue
             rows.append({"code": code, "name": name, "change": float((last / prior - 1) * 100),
                          "stamp": stamp.astimezone(SHANGHAI).isoformat(timespec="seconds"),
-                         "stale": age > dt.timedelta(hours=30), "delayed": delayed})
+                         "stale": age > dt.timedelta(hours=30), "delayed": delayed, "mode": quote_mode})
         except (ValueError, IndexError):
             continue
     return rows
@@ -368,11 +390,11 @@ def auction_quotes(symbols):
 def popularity():
     """One optional market-wide list. Its absence never affects candidate eligibility."""
     from unittest.mock import patch
-    from market_ladder.review.pulse import BoundedSource
+    from market_ladder.feeds.eastmoney import BoundedSource
 
     try:
         from adata.sentiment import hot
-        with patch.object(hot, "requests", BoundedSource()):
+        with HOT_LOCK, patch.object(hot, "requests", BoundedSource()):
             rows = hot.Hot().hot_rank_100_ths().to_dict("records")
         ranks = {}
         for row in rows:

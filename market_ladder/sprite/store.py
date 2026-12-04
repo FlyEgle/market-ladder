@@ -6,7 +6,7 @@ from collections import defaultdict
 
 from market_ladder.core.models import Bar
 from market_ladder.core.time_utils import bar_segment, minute_end
-from market_ladder.sprite.engine import baseline
+from market_ladder.sprite.engine import MIN_SAMPLES, amount_baseline
 from market_ladder.core.db import open_database as open_store
 from market_ladder.sprite.resonance import RESEAL, SWEEP
 
@@ -44,14 +44,38 @@ def history(db, symbol, width, start, end):
     return data
 
 
+def symbol_reference(db, symbol, dates):
+    """Use genuine minute samples first. Five-minute projections exist only in the reference."""
+    def amounts(width):
+        return db.execute("""SELECT day,slot,amount FROM sprite_bars WHERE symbol=? AND width=?
+                             AND day BETWEEN ? AND ?""", (symbol,width,dates[0],dates[-1]))
+    bars = defaultdict(dict)
+    if dates:
+        for day, slot, amount in amounts(1):
+            bars[day][slot] = amount
+    count = sum(LIVE_SLOTS <= slots.keys() and any(slots.values()) for date, slots in bars.items() if date in dates)
+    minute, windows = amount_baseline(bars, dates)
+    source = "1分钟基准" if minute else None
+    if dates and count < MIN_SAMPLES and not LIVE_SLOTS <= minute.keys():
+        projected = defaultdict(dict)
+        for day, end, amount in amounts(5):
+            if end % 5 == 0 and (575 <= end <= 690 or 785 <= end <= 900):
+                projected[day].update(dict.fromkeys(range(end - 4, end + 1), amount / 5))
+        estimated, totals = amount_baseline(projected, dates, smooth=False)
+        if estimated.keys() - minute.keys() or totals.keys() - windows.keys():
+            source = "5分钟折算基准"
+            minute, windows = estimated | minute, totals | windows
+    return (minute, windows), {"fullDays": count, "source": source}
+
+
 def references(db, symbols, day):
     dates = dates_before(db, day)[-20:]
     if not dates:
         return {}, {}
-    rows = {symbol: history(db, symbol, 1, dates[0], dates[-1]) for symbol in symbols}
-    return ({symbol: baseline(bars, dates) for symbol, bars in rows.items()},
-            {symbol: sum(LIVE_SLOTS <= slots.keys() and any(bar.amount > 0 for bar in slots.values()) for slots in bars.values())
-             for symbol, bars in rows.items()})
+    ref, coverage = {}, {}
+    for symbol in symbols:
+        ref[symbol], coverage[symbol] = symbol_reference(db, symbol, dates)
+    return ref, coverage
 
 
 def write_tick(db, day, quote, *, previous=None):

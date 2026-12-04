@@ -6,10 +6,12 @@ from decimal import Decimal as D
 from contextlib import suppress
 
 from market_ladder.catalyst.pipeline import SCAN_ERRORS, calendar
+from market_ladder.catalyst.selection import PREVIEW_SLOTS
+from market_ladder.catalyst.personal_store import merge_rows
 
-from market_ladder.catalyst.funnel import decorate
-from market_ladder.catalyst.session import CUTOFF, ROLE, SLOTS
-from market_ladder.catalyst.store import archived, candidates, state, last_draft, update_candidate, write_scan
+from market_ladder.catalyst.funnel import NEWS_DIGEST, decorate
+from market_ladder.catalyst.session import CUTOFF, ROLE
+from market_ladder.catalyst.store import PHASES, archived, candidates, state, last_draft, update_candidate, write_scan
 from market_ladder.core.time_utils import day_time
 from market_ladder.feeds.disclosures import SourceError, auction_quotes, clock
 from market_ladder.feeds.market import api_rows, bao_connection, day_history, decimal, price_tick, snapshot_bar
@@ -122,42 +124,96 @@ def detail_candidate(db, day, symbol):
     row = db.execute("SELECT payload FROM catalyst_candidate WHERE trade_day=? AND symbol=?", (day, symbol)).fetchone()
     if row:
         return json.loads(row[0])
-    if state(db, day, "lock"):
-        return None
     date = dt.date.fromisoformat(day)
     draft = last_draft(db, date, before=day_time(date, CUTOFF))
-    return next((item for item in draft.get("rows", []) if item["symbol"] == symbol), None)
+    if not state(db, day, "lock"):
+        rows = merge_rows(db,day,day_time(date,CUTOFF),draft.get("rows", ()),set(),preview=True)
+        if row := next((item for item in preview_slots(rows) if item["symbol"] == symbol), None):
+            return row
+    related = [card for card in draft.get("research", []) if any(row["symbol"] == symbol for row in card["targets"])]
+    if related:
+        return {"symbol": symbol, "events": [event for card in related for event in card["evidence"]]}
+    return None
+
+
+def preview_slots(rows):
+    return ([row for row in rows if not row.get("personalPreview")][:PREVIEW_SLOTS] +
+            [row for row in rows if row.get("personalPreview")][:6])
 
 
 def report(db, day, excluded):
-    dates = [key for key, in db.execute("""SELECT DISTINCT trade_day FROM catalyst_scan WHERE
-        phase IN ('evening','0850','0905','0915','lock') AND state!='closed' ORDER BY trade_day DESC LIMIT 45""")]
+    marks = ",".join("?" for _ in PHASES)
+    dates = [key for key, in db.execute(f"""SELECT DISTINCT trade_day FROM catalyst_scan WHERE
+        phase IN ({marks},'lock') AND state!='closed' ORDER BY trade_day DESC LIMIT 45""", PHASES)]
+    personal_dates = [key for key, in db.execute("""SELECT DISTINCT target_day FROM catalyst_personal
+        WHERE target_day IS NOT NULL ORDER BY target_day DESC LIMIT 45""")]
+    dates = sorted(set(dates+personal_dates),reverse=True)[:45]
     result = state(db, day, "lock")
     auction_state = state(db, day, "auction")
+    latest = db.execute(f"""SELECT phase,stamp,state FROM catalyst_scan WHERE trade_day=? AND source='system'
+        AND phase IN ({marks}) ORDER BY stamp DESC,phase DESC LIMIT 1""", (day, *PHASES)).fetchone()
     locked_rows = candidates(db, day)
     rows = [item for item in locked_rows if item["symbol"][2:] not in excluded]
     scans = []
     newest_overseas = []
+    ifind = None
     for phase, source, stamp, status, raw in db.execute("""SELECT phase,source,stamp,state,payload FROM catalyst_scan
         WHERE trade_day=? AND (source!='system' OR state='error') ORDER BY stamp DESC,phase DESC""", (day,)):
         data = json.loads(raw)
         if source == "overseas" and not newest_overseas:
             newest_overseas = data.get("rows", [])
+        if source == "ifind" and ifind is None:
+            ifind = {"state": status, "stamp": stamp, "rows": data.get("rows", []), "errors": data.get("errors", [])}
         if len(scans) < 16:
             scans.append({"phase": phase, "source": source, "stamp": stamp, "state": status,
                           "count": data.get("count", 0), "errors": data.get("errors", []),
-                          "oldest": data.get("oldest"), "newest": data.get("newest")})
+                          "oldest": data.get("oldest"), "newest": data.get("newest"),
+                          "added": data.get("added"), "cumulative": data.get("cumulative")})
     date = dt.date.fromisoformat(day)
-    pending = last_draft(db, date, before=day_time(date, CUTOFF))
-    preview = [] if result else [{**item, "role": ROLE, "preview": True} for item in pending.get("rows", [])
-                                 if item["symbol"][2:] not in excluded][:SLOTS]
+    cutoff = day_time(date, CUTOFF)
+    pending = last_draft(db, date, before=cutoff)
+    proposed = [] if result else merge_rows(db,day,cutoff,pending.get("rows", ()),excluded,preview=True)
+    preview = [{**item, "role":ROLE,"preview":True} for item in preview_slots(proposed)]
     watch = read_pool(db, excluded, target=day)
     watched = {item["symbol"] for item in watch["stocks"]} if watch else set()
-    watch_enabled = bool(watch and result and result["state"] == "locked" and date == clock().date())
+    watch_enabled = bool(result and result["state"] == "locked" and date == clock().date() and
+                         (watch or db.execute("SELECT 1 FROM session WHERE day<? LIMIT 1",(day,)).fetchone()))
     items = [decorate({**item, "inWatch": item["symbol"] in watched}) for item in (rows or preview)]
     show_draft = not result or result["state"] == "locked"
     rejections = pending.get("rejections", []) if show_draft else []
+    rejected_notices = {(row["symbol"], row["event"]["title"]) for row in rejections
+                        if row["event"]["source"] == "cninfo"}
+    by_symbol = {item["symbol"]: item for item in items}
+    research = []
+    for card in pending.get("research", []):
+        if card["status"] != "risk" and NEWS_DIGEST.search(card["title"]):
+            continue
+        targets = []
+        for row in card["targets"]:
+            if row["symbol"][2:] in excluded:
+                continue
+            route = row.get("evidenceStatus")
+            if card["status"] != "risk" and (route == "rejection" or card["status"] == "rejected") and (
+                    (row["symbol"], card["title"]) in rejected_notices):
+                continue
+            candidate = by_symbol.get(row["symbol"]) if route not in {"rejection", "risk"} else None
+            if route == "candidate" and candidate:
+                grade = {"observe": "可观察", "doubt": "观察但存疑", "abandon": "放弃"}[candidate["decision"]["state"]]
+                label = grade if result else "已入候选池 · " + grade
+            elif route == "candidate":
+                label = "综合排序未入锁定前 6" if result else "已入候选池"
+            elif route in {"rejection", "risk", "lead"}:
+                label = row.get("note") or {"rejection": "未通过核验", "risk": "风险与澄清", "lead": "待查证"}[route]
+            else:
+                label = ("放弃" if card["status"] == "risk" else "待查证" if card["status"] == "lead"
+                         else "观察但存疑" if card["status"] == "pending" else "研究观察")
+            targets.append({**row, "state": label, "shadow": bool(candidate and route == "candidate"), "inCandidatePool": bool(candidate), "auction": (candidate or {}).get("auction"),
+                            "auctionPlan": (candidate or {}).get("auctionPlan")})
+        if targets or not card["targets"]:
+            research.append({**card, "targets": targets})
     return {"day": day, "dates": dates, "rows": items, "watchEnabled": watch_enabled,
+            "collection": dict(zip(("phase", "stamp", "state"), latest)) if latest else None,
+            "draftReady": bool(pending or proposed), "ifind": ifind, "research": research, "usSectors": pending.get("usSectors", []),
             "themes": pending.get("themes", []) if show_draft else [],
             "rejections": [item for item in rejections if item["symbol"][2:] not in excluded], "scans": scans, "overseas": newest_overseas,
             "lock": result, "auctionState": (auction_state or {}).get("state"), "pendingPdf": pending.get("pendingPdf", 0),

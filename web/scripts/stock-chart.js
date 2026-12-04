@@ -100,12 +100,18 @@ function showMarketChart() {
       button.setAttribute('aria-pressed', !chartState.hiddenAverages.has(key));
     }
   }
-  $('chart-empty').textContent = '该交易日的' + ({intraday:'分时',day:'日 K',week:'周 K',year:'年 K'}[period]) + '数据暂缺。';
+  const chartDay = chartState.data.chartDay || chartState.data.day?.at(-1)?.[0];
+  const minuteDay = chartState.data.intradayDay || chartState.day;
+  const adjustmentSource = chartState.data.adjustment!=='2' ? '旧归档未复权' :
+    chartState.data.dailySource==='腾讯前复权' ? '腾讯前复权 · 部分成交额待补' : 'BaoStock 前复权';
+  $('chart-empty').textContent = chartState.detailLoading ? '正在读取个股行情…' :
+    '该交易日的' + ({intraday:'分时',day:'日 K ',week:'周 K ',year:'年 K '}[period]) + '数据暂缺。';
   $('chart-note').textContent = !points.length ? '' : period === 'intraday' ?
-    '腾讯分时 · 蓝线价格 · 金线均价（可核验时） · 下图为每分钟成交额' :
-    '滚轮缩放 · 左右拖拽 · ' + (chartState.data.adjustment==='2'?'BaoStock 前复权':'旧归档未复权') +
+    [minuteDay && minuteDay + ' 交易日', chartState.data.intradaySource || '腾讯分时',
+      '蓝线价格 · 金线均价（可核验时） · 下图为每分钟成交额'].filter(Boolean).join(' · ') :
+    '滚轮缩放 · 左右拖拽 · ' + adjustmentSource +
     ' · 均线按当前 K 线周期计算' +
-    (period === 'year' ? ' · 本年截至复盘日' : '');
+    (chartDay ? ' · 截至 ' + chartDay : '');
   showChartRange();
   paintMarketChart();
 }
@@ -153,6 +159,8 @@ function paintMarketChart() {
   ctx.setTransform(ratio,0,0,ratio,0,0);
   ctx.clearRect(0,0,width,height);
   const intraday = chartState.period === 'intraday';
+  const {intradayDay, detailDay} = chartState.data;
+  const upper = !intradayDay || !detailDay || intradayDay === detailDay ? chartState.stock.upper : null;
   const averages = intraday ? null : chartAverages();
   const rangeStart = intraday ? 0 : chartRange(allChartRows().length).start;
   const visibleAverages = intraday ? [] : averagePeriods.filter(key => !chartState.hiddenAverages.has(key));
@@ -161,7 +169,7 @@ function paintMarketChart() {
   const getX = (row, index) => intraday ? left + minutesFromOpen(row[0]) / 241 * (right-left) :
     left + (index + .5) / rows.length * (right-left);
   const priceValues = intraday ?
-    [...rows.flatMap(row => [row[1],row[2]]), chartState.stock.upper] : rows.flatMap(row => [row[2],row[3]]);
+    [...rows.flatMap(row => [row[1],row[2]]), upper] : rows.flatMap(row => [row[2],row[3]]);
   for (const key of visibleAverages) priceValues.push(...(averages[key] || []).slice(rangeStart, rangeStart + rows.length));
   const valid = priceValues.filter(Number.isFinite);
   const min = Math.min(...valid), max = Math.max(...valid);
@@ -224,11 +232,11 @@ function paintMarketChart() {
     }
   });
   if (intraday) {
-    if (Number.isFinite(chartState.stock.upper)) {
+    if (Number.isFinite(upper)) {
       ctx.setLineDash([3,4]);
       ctx.strokeStyle = color('--chart-limit');
-      const upper = y(chartState.stock.upper);
-      ctx.beginPath(); ctx.moveTo(left,upper); ctx.lineTo(right,upper); ctx.stroke();
+      const limitY = y(upper);
+      ctx.beginPath(); ctx.moveTo(left,limitY); ctx.lineTo(right,limitY); ctx.stroke();
       ctx.setLineDash([]);
     }
     drawStroke(ctx,rows,(row,i) => row[2] === null ? null : [getX(row,i),y(row[2])],prices.average,1.25);

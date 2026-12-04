@@ -1,8 +1,14 @@
 let watchSector = '';
 let watchRole = '';
 let adjustingWatch = false;
+let watchLookupDay = '';
+let watchLookupSequence = 0;
+let watchLookupTimer;
+const watchAddInput = $('watch-add-code');
+const watchLookupList = $('watch-lookup-list');
 const watchSectors = $('watch-sectors');
-const roleOf = stock => stock.primaryRole || stock.tags[0]?.role;
+const roleOf = stock => stock.primaryRole || stock.tags?.[0]?.role;
+const watchActivity = stock => Number.isFinite(stock.volumeRatio) ? stock.volumeRatio : stock.activity;
 const watchLabels = pool => new Map(pool.sectors.map(sector =>
   [sector.key, sector.kind === 'industry' ? cleanIndustry(sector.name) : sector.name]));
 
@@ -15,10 +21,17 @@ function renderWatch(session) {
   $('watch-export').hidden = !pool;
   $('watch-adjust-form').hidden = !served || !pool;
   $('watch-adjust-heading').hidden = !served;
+  const day = pool?.targetDate || '';
+  if (watchLookupDay !== day) {
+    watchLookupDay = day;
+    watchAddInput.value = '';
+    $('watch-adjust-status').textContent = '';
+    clearWatchLookup();
+  }
   if (!pool) return;
 
   const labels = watchLabels(pool);
-  const roles = pool.roles || [...new Set(pool.stocks.map(roleOf))].filter(Boolean);
+  const roles = [...new Set([...(pool.roles || []), ...pool.stocks.map(roleOf)].filter(Boolean))];
   $('watch-roles').innerHTML = ['',...roles].map(role=>'<button type="button" data-watch-role="'+esc(role)+
     '" aria-pressed="'+(role===watchRole)+'"><strong>'+esc(role||'全部分组')+'</strong><small>'+
     (role ? pool.stocks.filter(stock=>roleOf(stock)===role).length : pool.stocks.length)+' 只</small></button>').join('');
@@ -41,22 +54,33 @@ function renderWatchRows(pool, labels = pool && watchLabels(pool)) {
   const rows = pool.stocks.filter(stock => (!watchRole || roleOf(stock)===watchRole)
     && (!watchSector || stock.tags.some(tag => tag.sector === watchSector))
     && (!term || (stock.name + ' ' + stock.code).toLowerCase().includes(term)));
-  if (sort) rows.sort((a,b) => Number(Boolean(b.pinned))-Number(Boolean(a.pinned)) || compareNumbers(a[sort],b[sort]));
+  if (sort) {
+    const field = sort==='activity' ? watchActivity : stock=>stock[sort];
+    rows.sort((a,b) => Number(Boolean(b.pinned))-Number(Boolean(a.pinned)) || compareNumbers(field(a),field(b)));
+  }
   $('watch-count').textContent = '显示 ' + rows.length + ' / ' + pool.stocks.length + ' 只';
   $('watch-rows').innerHTML = rows.length ? rows.map(stock => {
-    const tags = watchSector ? stock.tags.filter(tag => tag.sector === watchSector) : stock.tags;
+    const role = roleOf(stock);
+    const sectors = [...new Set(stock.tags.map(tag=>tag.sector))].filter(sector=>sector.startsWith('concept:'));
+    if (watchSector && sectors.includes(watchSector)) sectors.unshift(sectors.splice(sectors.indexOf(watchSector),1)[0]);
+    const concepts = sectors.map(key=>labels.get(key) || key.slice('concept:'.length));
+    const roleTitle = [stock.catalystReason,stock.swapSurvivor && stock.advance+' 换手活口'].filter(Boolean).join(' · ');
+    const badges = (role ? '<span class="watch-tag" data-role-label="'+esc(role)+'" title="'+esc(roleTitle)+'">'+esc(role)+'</span>' : '')+
+      concepts.slice(0,2).map(name=>'<span class="watch-tag" data-concept>'+esc(name)+'</span>').join('')+
+      (concepts.length>2?'<span class="watch-tag" data-concept title="'+esc(concepts.slice(2).join('、'))+'">+'+(concepts.length-2)+'</span>':'');
     const name = esc(stock.name) + ' <span>' + esc(stock.code) + '</span>';
-    const stockCell = '<button class="tname" data-stock="' + esc(stock.symbol) + '">' + name + '</button>';
+    const stockCell = '<button class="tname" data-stock="' + esc(stock.symbol) + '">' + name + '</button>'+
+      (stock.swapSurvivor?'<small class="watch-stock-note">'+esc(stock.advance)+' 换手活口</small>':'')+
+      (stock.catalystReason?'<small class="watch-stock-note">'+esc(stock.catalystReason)+'</small>':'');
     const pin = stock.primaryRole === '手动自选' ? '' :
-      '<button type="button" class="reset" data-watch-action="'+(stock.pinned?'unpin':'pin')+
+      '<button type="button" class="reset action-ghost" data-watch-action="'+(stock.pinned?'unpin':'pin')+
       '" data-code="'+esc(stock.code)+'">'+(stock.pinned?'取消置顶':'置顶')+'</button>';
-    const actions = served ? '<td><div class="watch-row-actions">'+pin+'<button type="button" class="reset" data-watch-action="remove" data-code="'+
+    const actions = served ? '<td><div class="watch-row-actions">'+pin+'<button type="button" class="reset action-ghost" data-watch-action="remove" data-code="'+
       esc(stock.code)+'">移出</button></div></td>' : '';
-    return '<tr><td>' + stockCell + '</td><td><div class="watch-tags">' + tags.map(tag => '<span class="watch-tag" data-role-label="' +
-      esc(tag.role) + '">' + esc(tag.role) + (watchSector ? '' : ' · ' + esc(labels.get(tag.sector))) + '</span>').join('') +
-      (stock.swapSurvivor ? '<span class="watch-tag">'+esc(stock.advance)+' 换手活口</span>' : '') +
+    const activity = watchActivity(stock);
+    return '<tr><td>' + stockCell + '</td><td><div class="watch-tags">' + badges +
       '</div></td><td class="' + (stock.change > 0 ? 'up' : stock.change < 0 ? 'down' : '') + '">' + pct(stock.change) + '</td><td class="num">' + (stock.turnover == null ? '—' : stock.turnover.toFixed(2) + '%') +
-      '</td><td class="num">' + (stock.activity == null ? '—' : stock.activity.toFixed(2) + '×') +
+      '</td><td class="num">' + (Number.isFinite(activity) ? activity.toFixed(2) + '×' : '—') +
       '</td><td class="num">' + money(stock.amount) + '</td><td class="num">' +
       esc(stock.firstSeal || '—') + ' / ' + esc(stock.openTimes ?? '—') + (stock.minuteSealEstimate ? '（分钟估算）' : '') +
       '</td><td>'+lhbBadges(stock.lhb)+'</td>'+actions+'</tr>';
@@ -82,10 +106,73 @@ async function changeWatch(action, code) {
   } finally { adjustingWatch = false; }
 }
 
+function clearWatchLookup() {
+  clearTimeout(watchLookupTimer);
+  watchLookupSequence++;
+  watchLookupList.hidden = true;
+  watchLookupList.innerHTML = '';
+}
+
+async function lookupWatchStocks() {
+  const day = selected()?.observation?.targetDate, term = watchAddInput.value.trim();
+  if (!day || !term) return null;
+  const sequence = ++watchLookupSequence;
+  const status = $('watch-adjust-status');
+  const current = () => sequence === watchLookupSequence && day === selected()?.observation?.targetDate
+    && term === watchAddInput.value.trim();
+  try {
+    const rows = await workbenchRequest('/watch-lookup?'+new URLSearchParams({day,q:term}));
+    if (!current()) return null;
+    watchLookupList.innerHTML = rows.map(row => '<li><button type="button" data-watch-lookup="'+esc(row.code)+
+      '"><strong>'+esc(row.name)+'</strong><small>'+esc(row.code+' · '+row.market)+'</small></button></li>').join('');
+    watchLookupList.hidden = !rows.length;
+    status.textContent = rows.length ? '' : '未找到可加入的股票';
+    return rows;
+  } catch (error) {
+    if (current()) status.textContent = error.message;
+    return null;
+  }
+}
+
+function queueWatchLookup(event) {
+  if (event.isComposing) return;
+  clearWatchLookup();
+  $('watch-adjust-status').textContent = '';
+  if (watchAddInput.value.trim()) watchLookupTimer = setTimeout(lookupWatchStocks, 180);
+}
+
+watchAddInput.addEventListener('input', queueWatchLookup);
+watchAddInput.addEventListener('compositionend', queueWatchLookup);
+watchAddInput.addEventListener('keydown', event => {
+  if (event.key === 'Escape') clearWatchLookup();
+});
+watchLookupList.addEventListener('click', event => {
+  const choice = event.target.closest('[data-watch-lookup]');
+  if (!choice) return;
+  watchAddInput.value = choice.dataset.watchLookup;
+  clearWatchLookup();
+  watchAddInput.focus();
+});
+
 $('watch-adjust-form').addEventListener('submit', async event => {
   event.preventDefault();
-  const input = $('watch-add-code');
-  if (await changeWatch('add',input.value)) input.value='';
+  const term = watchAddInput.value.trim().normalize('NFKC');
+  if (!term || adjustingWatch) return;
+  clearWatchLookup();
+  let code = term;
+  if (!/^[0-9]{6}$/.test(code)) {
+    const rows = await lookupWatchStocks();
+    if (!rows?.length) return;
+    const exact = rows.filter(row => row.exact);
+    if (exact.length !== 1) {
+      $('watch-adjust-status').textContent = '请选择匹配的股票，再点加入自选';
+      return;
+    }
+    code = exact[0].code;
+    clearWatchLookup();
+  }
+  const input = watchAddInput.value;
+  if (await changeWatch('add',code) && watchAddInput.value === input) watchAddInput.value = '';
 });
 $('watch-rows').addEventListener('click', event => {
   const button=event.target.closest('[data-watch-action]');

@@ -3,16 +3,34 @@
 import datetime as dt
 
 from market_ladder.core.time_utils import day_time
-from market_ladder.catalyst.funnel import CASH_MIN, RATIO_MIN, auction_plan
+from market_ladder.catalyst.event_research import review_notice
+from market_ladder.catalyst.funnel import CASH_MIN, RATIO_MIN, auction_plan, normalize_topic
 from market_ladder.catalyst.parsers import negative_notice
+from market_ladder.catalyst.personal_store import merge_rows
 from market_ladder.catalyst.store import candidates, dump, last_draft, paused_until, state, update_candidate, write_scan
-from market_ladder.feeds.disclosures import RISK_KEYWORDS, Restricted, auction_quotes, clock, cninfo
+from market_ladder.feeds.disclosures import (CN_PAGE, RISK_KEYWORDS, Feed, Restricted, SourceError,
+                                            auction_quotes, clock, cninfo, pdf_text)
 from market_ladder.feeds.market import decimal, limit_price, risky_name
 from market_ladder.watch.adjustments import read_pool
 
 ROLE = "盘前催化"
 SLOTS = 6
 CUTOFF = dt.time(9, 20)
+AFTER_CLOSE = dt.time(15, 15)
+MANUAL_CLOSED = "今日已按 09:20 锁池，15:15 收盘后可扫描下一交易日"
+
+
+def manual_target(now, dates):
+    today = now.date().isoformat()
+    if today in dates:
+        if now.time() < CUTOFF:
+            return today
+        if now.time() < AFTER_CLOSE:
+            return None
+    target = next((day for day in dates if day > today), None)
+    if not target:
+        raise RuntimeError("下一交易日未核验")
+    return target
 
 
 def lock_pool(db, day, now, excluded):
@@ -26,27 +44,30 @@ def lock_pool(db, day, now, excluded):
     verified_closed = state(db, key, "0915") or state(db, key, "0905") or state(db, key, "0850")
     if verified_closed and verified_closed["state"] == "closed":
         return None
-    draft = last_draft(db, day, before=cutoff)
-    if existing and not draft:
-        return existing
     pool = read_pool(db, excluded, target=key)
-    if not draft and pool is None:
-        return None
     delayed = now > cutoff + dt.timedelta(minutes=2)
     # A late lock can recover the evidence, but the then-current manual watch membership is unknown.
     originals = {item["symbol"] for item in pool["stocks"]} if pool and not delayed else None
     missed_auction = now.time() >= dt.time(9, 30)
-    result = {"state": "locked" if draft else "missed" if delayed else "missing",
-              "originalCount": len(originals) if originals is not None else None,
-              "draftState": draft.get("state"), "lockedAt": now.isoformat(timespec="seconds"),
-              "recovered": bool(draft and delayed)}
     with db:
         db.execute("BEGIN IMMEDIATE")
         current = state(db, key, "lock")
-        if current and (current["state"] == "locked" or not draft):
+        if current and current["state"] == "locked":
             return current
+        # Re-read before the lock under the same write fence as private confirmations.
+        draft = last_draft(db, day, before=cutoff)
+        proposed = merge_rows(db,key,cutoff,draft.get("rows", ()),excluded)
+        ready = bool(draft or proposed)
+        if current and not ready:
+            return current
+        if not ready and pool is None:
+            return None
+        result = {"state": "locked" if ready else "missed" if delayed else "missing",
+                  "originalCount": len(originals) if originals is not None else None,
+                  "draftState": draft.get("state") or ("manual" if proposed else None),
+                  "lockedAt": now.isoformat(timespec="seconds"),"recovered": bool(ready and delayed)}
         saved = 0
-        for item in draft.get("rows", []):
+        for item in proposed:
             if saved >= SLOTS:
                 break
             symbol = item["symbol"]
@@ -70,7 +91,7 @@ def lock_pool(db, day, now, excluded):
             cursor = db.execute("INSERT OR IGNORE INTO catalyst_candidate VALUES(?,?,?)", (key, symbol, dump(candidate)))
             saved += cursor.rowcount
         write_scan(db, key, "lock", "system", result, now)
-        if draft and saved and missed_auction and not state(db, key, "auction"):
+        if ready and saved and missed_auction and not state(db, key, "auction"):
             write_scan(db, key, "auction", "system", {"state": "missed", "missing": saved}, now)
     return result
 
@@ -149,9 +170,38 @@ def monitor_risks(db, day, phase):
         with db:
             write_scan(db, key, phase, "cninfo", {"state": "error", "errors": ["源限流冷却"], "count": 0, "retryAt": retry_at}, clock())
         return
-    items, coverage = cninfo(day, day, keywords=RISK_KEYWORDS, max_pages=2)
-    indexed = {symbol: item for item in items if negative_notice(item["title"], day)
-               for symbol in item["stocks"]}
+    items, coverage = cninfo(day, day, keywords=(*RISK_KEYWORDS, "股票停牌核查", "终止筹划"), max_pages=2)
+    watching = {item["symbol"]: item for item in current}
+    indexed = {}
+    pdf_reads = 0
+    with Feed(CN_PAGE, interval=.45, deadline=10) as feed:
+        for item in items:
+            title = item["title"]
+            matching = watching.keys() & item["stocks"].keys()
+            if not matching:
+                continue
+            if negative_notice(title, day):
+                indexed.update((symbol, item) for symbol in matching)
+                continue
+            notice = review_notice(title)
+            if not notice and ("核查" in title or "澄清" in title) and not coverage.get("retryAt") and pdf_reads < 3:
+                pdf_reads += 1
+                try:
+                    notice = review_notice(title, pdf_text(feed, item["url"]))
+                except Restricted as error:
+                    coverage = {**coverage, "state": "partial", "retryAt": error.retry_at,
+                                "errors": [*coverage.get("errors", []), str(error)]}
+                except (SourceError, ImportError):
+                    pass
+            if notice and notice["status"] == "risk":
+                denied = {topic for name in notice.get("denyTopics", []) for topic in normalize_topic(name)}
+                for symbol in matching:
+                    evidence = watching[symbol].get("events", ())
+                    if evidence and all(
+                            ({topic for name in event.get("topics", []) for topic in normalize_topic(name)} & denied)
+                            if denied else event.get("proof", {}).get("kind") in {"重大合同或中标", "控制权或重组复牌"}
+                            for event in evidence):
+                        indexed[symbol] = item
     with db:
         db.execute("BEGIN IMMEDIATE")
         for item in candidates(db, key):

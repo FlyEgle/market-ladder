@@ -16,28 +16,13 @@ function metricNumber(value, unit='') {
 }
 
 function openStockDetail(stock, data, day, feed = 'notices', initialPeriod = 'intraday', context = '') {
+  clearTimeout(chartState.detailTimer);
+  chartState.detailVersion++;
   stopChartDrag();
-  Object.assign(chartState, {stock, data, day, detailContext:context, period:initialPeriod, feed, pointer:null, ranges:{}, averages:{}, hiddenAverages:new Set()});
-  $('detail-title').textContent = stock.name;
-  $('detail-meta').textContent = [stock.code, stock.market, cleanIndustry(stock.industry)].join(' · ');
-  $('detail-quote').innerHTML = '<b>' + esc(price(stock.close)) + '</b><span>' + esc(pct(stock.change)) + '</span>';
-  const m = data.metrics || {};
-  const concepts = stock.groups.filter(key => key.startsWith('concept:')).map(key => key.substring(8));
-  const metrics = [
-    ['当日换手率', metricNumber(stock.turnover ?? m.turnover, '%')], ['收盘封单额', money(stock.sealAmount)],
-    ['收盘成交额', money(stock.amount)], ['流通市值', money(stock.floatCap)],
-    ['龙虎榜', lhbLabel(stock.lhb)], ['概念共振', concepts.length ? concepts.length + ' 个概念' : '—'],
-  ];
-  const renderMetrics = rows => rows.map(([label, val]) =>
-    '<div><small>' + esc(label) + '</small><strong>' +
-    (label === '龙虎榜' && stock.lhb?.listed ? '<button type="button" class="seat-link" data-feed="lhb">'+esc(val)+'</button>' : esc(val)) +
-    '</strong></div>').join('');
-  $('detail-metrics').innerHTML = renderMetrics(metrics);
-  const facts = stock.streak ? [['板位', rowLevel(stock)], ['首封', stock.firstSeal || '待核验'],
-    ['炸板', stock.openTimes ?? '待核验']] : [['板位', '未涨停'], ['20 日成交额中位数', money(stock.medianAmount20)]];
-  $('detail-data').innerHTML = facts.map(([label, val]) => '<span>' + esc(label) + '<b>' + esc(val) + '</b></span>').join('');
-  $('detail-groups').textContent = concepts.length ? '相关概念 · ' + concepts.join('、') : '';
-  stockDialog.showModal();
+  Object.assign(chartState, {stock, data, day, detailContext:context, period:initialPeriod, feed, pointer:null,
+    ranges:{}, averages:{}, hiddenAverages:new Set(), detailLoading:served && Boolean(day)});
+  showStockFacts();
+  if (!stockDialog.open) stockDialog.showModal();
   stockDialog.scrollTop = 0;
   showMarketChart();
   showFeed();
@@ -46,8 +31,39 @@ function openStockDetail(stock, data, day, feed = 'notices', initialPeriod = 'in
   if (served && day) updateStockDetail(stock, day);
 }
 
+function showStockFacts() {
+  const {stock, data} = chartState;
+  $('detail-title').textContent = stock.name || stock.code;
+  const day = data.detailDay || stock.snapshotDay;
+  $('detail-meta').textContent = [stock.code, stock.market, stock.industry && cleanIndustry(stock.industry),
+    day ? day + ' 行情归档' : ''].filter(Boolean).join(' · ');
+  $('detail-quote').innerHTML = '<b>' + esc(price(stock.close)) + '</b><span>' + esc(pct(stock.change)) + '</span>';
+  const m = data.metrics || {};
+  const concepts = (stock.groups || []).filter(key => key.startsWith('concept:')).map(key => key.substring(8));
+  const conceptNames = concepts.length ? concepts.slice(0,2).join('、') + (concepts.length > 2 ? ' +' + (concepts.length - 2) : '') :
+    (day ? '暂无概念归档' : '—');
+  const lhb = stock.lhb?.listed ? lhbLabel(stock.lhb) : stock.lhbKnown ? '未上榜' : day ? '待核验' : '—';
+  const metrics = [
+    ['换手率', metricNumber(stock.turnover ?? m.turnover, '%')], ['收盘成交额', money(stock.amount)],
+    ['流通市值', money(stock.floatCap)], ['行业', cleanIndustry(stock.industry)],
+    ['概念', conceptNames], ['龙虎榜', lhb],
+  ];
+  const renderMetrics = rows => rows.map(([label, val]) =>
+    '<div><small>' + esc(label) + '</small><strong>' +
+    (label === '龙虎榜' && stock.lhb?.listed ? '<button type="button" class="seat-link" data-feed="lhb">'+esc(val)+'</button>' : esc(val)) +
+    '</strong></div>').join('');
+  $('detail-metrics').innerHTML = renderMetrics(metrics);
+  const amounts = (data.day || []).slice(-20).map(row => row[5]).filter(n => Number.isFinite(n) && n>0).sort((a,b) => a-b);
+  const middle = Math.floor(amounts.length / 2);
+  const medianAmount = amounts.length < 12 ? null : (amounts[middle] + amounts[Math.ceil(amounts.length / 2)-1]) / 2;
+  const facts = stock.streak ? [['板位', rowLevel(stock)], ['收盘封单额', money(stock.sealAmount)], ['首封', stock.firstSeal || '待核验'],
+    ['炸板', stock.openTimes ?? '待核验']] : [['板位', '未涨停'], ['20 日成交额中位数', money(stock.medianAmount20 ?? medianAmount)]];
+  $('detail-data').innerHTML = facts.map(([label, val]) => '<span>' + esc(label) + '<b>' + esc(val) + '</b></span>').join('');
+  $('detail-groups').textContent = concepts.length ? '相关概念 · ' + concepts.join('、') : '';
+}
+
 async function updateStockDetail(stock, day, attempt = 0) {
-  if (chartState.stock !== stock || !stockDialog.open) return;
+  if (!stock || !day || chartState.stock !== stock || !stockDialog.open) return;
   clearTimeout(chartState.detailTimer);
   const version = ++chartState.detailVersion;
   const status = $('detail-refresh-status');
@@ -55,15 +71,18 @@ async function updateStockDetail(stock, day, attempt = 0) {
   try {
     const params = new URLSearchParams({symbol:stock.symbol, day});
     if (chartState.detailContext) params.set('context',chartState.detailContext);
-    const response = await fetch('/detail?' + params, {signal:AbortSignal.timeout(5000)});
+    const response = await fetch('/detail?' + params, {signal:AbortSignal.timeout(15000)});
     if (!response.ok) throw new Error('详情暂不可用');
     const data = await response.json();
     if (version !== chartState.detailVersion || !stockDialog.open) return;
-    if (Object.keys(data).some(key => JSON.stringify(data[key]) !== JSON.stringify(chartState.data[key]))) {
+    if (chartState.detailLoading || Object.keys(data).some(key => JSON.stringify(data[key]) !== JSON.stringify(chartState.data[key]))) {
+      chartState.detailLoading = false;
       const changedKline = ['adjustment','movingAverages'].some(key=>key in data &&
         JSON.stringify(chartState.data[key])!==JSON.stringify(data[key])) ||
         ('day' in data && JSON.stringify(chartState.data.day?.at(-1)) !== JSON.stringify(data.day?.at(-1)));
       chartState.data = {...chartState.data, ...data};
+      if (data.stock) Object.assign(stock,data.stock);
+      if (data.stock || data.metrics) showStockFacts();
       if (changedKline) chartState.averages = {};
       showMarketChart();
       showFeed();
@@ -72,11 +91,16 @@ async function updateStockDetail(stock, day, attempt = 0) {
     failed = true;
   }
   if (version !== chartState.detailVersion || !stockDialog.open) return;
-  const needsRetry = failed || chartState.data.adjustment!=='2' || !chartState.data.day?.length || !chartState.data.intraday?.length ||
-    (chartState.detailContext==='catalyst' && !Array.isArray(chartState.data.announcements));
+  const needsRetry = failed || chartState.data.chartPending || chartState.data.adjustment !== '2' || !chartState.data.day?.length ||
+    (['watch','catalyst','sprite'].includes(chartState.detailContext) &&
+      (!Array.isArray(chartState.data.announcements) || !Array.isArray(chartState.data.news)));
   const wait = detailRetryDelays[attempt];
   status.textContent = needsRetry ? (wait ? '详情补档中' : '详情仍有缺项') : '';
   if (needsRetry && wait) chartState.detailTimer = setTimeout(() => updateStockDetail(stock, day, attempt + 1), wait);
+  else if (chartState.detailLoading) {
+    chartState.detailLoading = false;
+    showMarketChart();
+  }
 }
 $('detail-refresh').addEventListener('click', () => updateStockDetail(chartState.stock, chartState.day));
 
@@ -91,7 +115,8 @@ function showFeed() {
   const rows = chartState.data[field];
   if (!rows?.length) {
     $('detail-feed').innerHTML = '<div class="empty">' +
-      (rows ? '本次未查到可核验的相关条目。' : '此日期的资讯数据暂缺。') + '</div>';
+      (chartState.data.sourceStatus?.[field]==='unavailable' ? '资讯来源暂不可用，可稍后刷新详情。' :
+        rows ? '本次未查到可核验的相关条目。' : '此日期的资讯数据暂缺。') + '</div>';
     return;
   }
   const sorted = [...rows].sort((a,b) => b.date.localeCompare(a.date));

@@ -9,9 +9,9 @@ import requests
 
 from market_ladder.core.time_utils import bar_segment, minute_end, minute_slot, segment
 from market_ladder.feeds.history import intraday
-from market_ladder.sprite.engine import MAX_GAP, baseline
+from market_ladder.sprite.engine import MAX_GAP
 from market_ladder.sprite.resonance import INDEX
-from market_ladder.sprite.store import dates_before, history, recent_events
+from market_ladder.sprite.store import dates_before, history, recent_events, symbol_reference
 
 
 class ChartCache:
@@ -85,7 +85,7 @@ def series(db, day, symbol, archived, index_archive=(), *, now=None, live_minute
     if partial and partial["slot"] in bars:
         partial = None
     dates = dates_before(db, day)[-20:]
-    median_amount, _ = baseline(history(db, symbol, 1, dates[0], dates[-1]), dates) if dates else ({}, {})
+    (median_amount, _), coverage = symbol_reference(db, symbol, dates)
     index_ticks = {}
     index_ref = None
     for stamp, price, ref in db.execute("SELECT stamp,price,reference FROM sprite_index WHERE day=? ORDER BY stamp",(day,)):
@@ -103,7 +103,9 @@ def series(db, day, symbol, archived, index_archive=(), *, now=None, live_minute
     if not index_ref and index:
         index_ref = index[min(index)]
     return {"minute": [[slot, *parts] for slot, parts in sorted(points.items())],
+            "extremes": [min(b.low for b in bars.values()), max(b.high for b in bars.values())] if bars else [],
             "ticks": list(live.values()), "openMinute": partial, "median": sorted(median_amount.items()),
+            "baselineSource": coverage["source"],
             "index": [[slot,(price/index_ref-1)*100] for slot,price in sorted(index.items())] if index_ref else [],
             "events": [event for event in recent_events(db, day) if event["symbol"] == symbol]}
 

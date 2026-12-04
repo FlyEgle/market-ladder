@@ -6,13 +6,19 @@ from concurrent.futures import Future
 from contextlib import closing
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 
 from market_ladder.core.locks import database_lock
 from market_ladder.core.db import connect_sqlite, open_database
 from market_ladder.paths import ROOT
 from market_ladder.core.models import Bar
 from market_ladder.sprite.store import open_store, write_bars
-from market_ladder.workbench.server import ChartCache
+from market_ladder.review import details as review_details
+from market_ladder.workbench.details import watch_stock_snapshot
+from market_ladder.catalyst.store import write_scan
+from market_ladder.core.time_utils import SHANGHAI
+from market_ladder.feeds.ifind import TOKEN_ENV
+from market_ladder.workbench.server import ChartCache, ifind_connected
 
 
 DAY = dt.date(2026, 12, 2)
@@ -21,6 +27,56 @@ NEXT = "2026-12-03"
 
 
 class WorkbenchTests(unittest.TestCase):
+    def test_ifind_status_uses_session_environment_or_a_success_from_today(self):
+        now = dt.datetime.combine(DAY, dt.time(20), SHANGHAI)
+        with TemporaryDirectory() as temp, closing(open_database(Path(temp)/"market.sqlite3")) as db:
+            with patch.dict("os.environ", {TOKEN_ENV: " "}):
+                self.assertFalse(ifind_connected(db, now))
+                self.assertTrue(ifind_connected(db, now, "session-key"))
+                write_scan(db, STAMP, "0850", "ifind", {"state": "ok", "rows": []}, now - dt.timedelta(days=1))
+                write_scan(db, STAMP, "0905", "ifind", {"state": "error"}, now - dt.timedelta(minutes=5))
+                self.assertFalse(ifind_connected(db, now))
+                write_scan(db, NEXT, "manual", "ifind", {"state": "ok", "rows": []}, now)
+                self.assertTrue(ifind_connected(db, now))
+            with patch.dict("os.environ", {TOKEN_ENV: "env-key"}):
+                self.assertTrue(ifind_connected(db, now + dt.timedelta(days=1)))
+
+    def test_on_demand_detail_reuses_local_fields_and_publishes_chart_before_feeds(self):
+        symbol = "sz301666"
+        stock = {"symbol":symbol, "code":"301666", "name":"大普微-UW"}
+        close = {"name": stock["name"], "close":"30"}
+        minute = [["0931", 30, 30, 500]]
+        history = {"day":[[STAMP]], "week":[[STAMP]], "year":[[STAMP]], "adjustment":"2", "movingAverages":{"day":{}}}
+        news = [{"title":"样例报道"}]
+        saved = []
+        with patch.object(review_details,"bao_connection"), patch.object(review_details,"financial_data",return_value=history) as chart,                 patch.object(review_details,"web_details",return_value=(symbol,{"announcements":[], "news":news})) as feeds:
+            result = review_details.on_demand_detail(symbol,DAY,name=stock["name"],close_quote=close,
+                existing={"intraday":minute}, save=saved.append)
+        feeds.assert_called_once_with(stock,DAY,("announcements","news"))
+        self.assertEqual(chart.call_args.args[-1],close)
+        self.assertEqual(saved,[history,{"announcements":[],"news":news}])
+        self.assertEqual((result["intraday"],result["announcements"],result["news"]),(minute,[],news))
+
+    def test_watch_detail_hydrates_quote_and_archive_tags_and_preserves_saved_provider_data(self):
+        with closing(open_database(Path(":memory:"))) as db:
+            symbol = "sz301666"
+            stock = {"symbol":symbol, "tags":[{"sector":"focus:手动自选"}]}
+            entry = {"listed":True,"seatReports":[{"reason":"换手率","seats":[{"name":"机构专用"}]}]}
+            session = {"observationQuotes":{symbol:{"name":"大普微-UW","close":"30","previous":"29","floatCap":"1200000000"}},
+                       "membership":[{"name":"半导体","kind":"industry","symbols":[symbol]},
+                                     {"name":"存储芯片","kind":"concept","symbols":[symbol]}],
+                       "lhb":{"301666":entry}}
+            meta = watch_stock_snapshot(db,stock,session,set())
+            self.assertEqual((meta["close"],meta["floatCap"],meta["industry"]),(30,1_200_000_000,"半导体"))
+            self.assertIn("concept:存储芯片",meta["groups"])
+            self.assertIn("seatKey",meta["lhb"]["seatReports"][0]["seats"][0])
+            review_details.save_stock_detail(db,STAMP,symbol,{"adjustment":"2","day":[[STAMP]],"news":[{"title":"已保存"}]})
+            review_details.save_stock_detail(db,STAMP,symbol,{"day":[["2026-11-28"]],"news":None,"announcements":[]})
+            saved = review_details.archived_detail(db,STAMP,symbol)
+            self.assertEqual(saved["day"],[[STAMP]])
+            self.assertEqual(saved["news"],[{"title":"已保存"}])
+            self.assertEqual(saved["announcements"],[])
+
     def test_sqlite_settings_old_schema_and_real_only_upsert(self):
         with TemporaryDirectory() as directory:
             path = Path(directory) / "market.sqlite3"

@@ -33,6 +33,7 @@ from market_ladder.review.close_inputs import (
     read_concepts, seal_value, valid_close_quote,
 )
 from market_ladder.review.sectors import build_groups, rank_groups
+from market_ladder.review.universe import UniverseIncomplete, active as active_master, quote_gaps, verified_master
 
 LOG = logging.getLogger("dashboard")
 CLOSE_PROBE_TIMEOUT = 12
@@ -94,24 +95,15 @@ def collect(args, db, excluded_codes, *, historical=False):
         days = [row["calendar_date"] for row in dates if row["is_trading_day"] == "1"]
         if not days or day.isoformat() != days[-1]:
             raise NonTradingDay("所选日期不是 BaoStock 交易日。")
-        master = local_rows("master", bs.query_stock_basic)
-        basics = {row["code"].replace(".", ""): row for row in master
-                  if row["type"] == "1" and market_board(row["code"].replace(".", ""))}
-        active = {symbol for symbol, row in basics.items()
-                  if row["status"] == "1" and row["ipoDate"] <= day.isoformat() and not row["outDate"]}
-        return days, basics, active
-
-    def local_rows(label, query):
-        directory = args.db.parent / "provider"
-        directory.mkdir(parents=True, exist_ok=True)
-        cache = directory / f"bao-{label}-{day}.json"
-        if cache.exists():
-            return json.loads(cache.read_text(encoding="utf-8"))
-        rows = api_rows(query())
-        if len(rows) < 5000:
-            raise RuntimeError(f"BaoStock {label} 返回范围不足：{len(rows)} 行")
-        cache.write_text(json.dumps(rows, ensure_ascii=False), encoding="utf-8")
-        return rows
+        reference = db.execute("SELECT json_extract(payload,'$.marketQuotes') FROM session WHERE day<? ORDER BY day DESC LIMIT 1",
+                               (day.isoformat(),)).fetchone()
+        try:
+            basics, universe_note = verified_master(bs, args.db.parent / "provider", day,
+                                                    json.loads(reference[0]) if reference and reference[0] else {},
+                                                    preferred, historical=historical)
+        except UniverseIncomplete as error:
+            raise ArchiveDeferred(str(error)) from None
+        return days, basics, active_master(basics, day), universe_note
 
     bs = None
     flags = Counter()
@@ -123,7 +115,7 @@ def collect(args, db, excluded_codes, *, historical=False):
     td_future = td_executor.submit(read_concepts, args.block_file, args.db.parent / "provider", preferred, day)
     try:
         report_refresh(args, "正在读取交易日历和股票名单")
-        days, basics, active = read_bao_data()
+        days, basics, active, universe_note = read_bao_data()
         industries = {}
         if not active:
             raise RuntimeError("BaoStock 没有返回可交易股票清单。")
@@ -138,6 +130,9 @@ def collect(args, db, excluded_codes, *, historical=False):
         if args.quote_folder and not historical and len(market_universe - raw.keys()) > 0:
             raw.update(fetch_quotes(market_universe - raw.keys()))
         stamps = day.strftime("%Y%m%d")
+        dated_symbols = {symbol for symbol in market_universe if valid_close_quote(raw.get(symbol), stamps)}
+        if gaps := quote_gaps(market_universe, dated_symbols, MIN_CLOSE_COVERAGE):
+            raise ArchiveDeferred("分板收盘报价覆盖不足（" + "、".join(gaps) + "），保留已有归档")
         regular = {}
         for symbol in sorted(active):
             row = raw.get(symbol)
@@ -366,7 +361,8 @@ def collect(args, db, excluded_codes, *, historical=False):
                              "candidates": len(candidates), "snapshotDaily": len(fallback_stocks), "tdxVerified": flags["tdx_verified"],
                              "loss": flags["loss"], "risky": flags["risky"], "ipo": flags["ipo"],
                              "universeExcluded": flags["user_excluded"]},
-                "sources": {"quotes": "腾讯收盘快照", "daily": "历史 BaoStock / 当日腾讯快照" if fallback_stocks else "BaoStock 未复权日线及 ST 状态",
+                "sources": {"quotes": "腾讯收盘快照", "universe": universe_note or "BaoStock 股票名单，分板核验",
+                            "daily": "历史 BaoStock / 当日腾讯快照" if fallback_stocks else "BaoStock 未复权日线及 ST 状态",
                             "industry": "BaoStock 行业分类", "concept": concept_source,
                             "seals": ("东方财富同日涨停池（补充字段）" if annotations else
                                       prior.get("sources", {}).get("seals", "首封与炸板字段缺少补充源"))}}

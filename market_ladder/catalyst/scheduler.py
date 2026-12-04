@@ -8,15 +8,19 @@ import sys
 import time
 from contextlib import ExitStack, closing
 
+from market_ladder.catalyst.manual import lock_busy
 from market_ladder.catalyst.session import CUTOFF, lock_pool
 from market_ladder.catalyst.store import candidates, paused_until, state
 from market_ladder.core.locks import database_lock
 from market_ladder.feeds.disclosures import clock as current_time
+from market_ladder.feeds.ifind import child_environment
 from market_ladder.paths import ROOT
 from market_ladder.core.db import connect_sqlite, initialize
 
 LOG = logging.getLogger("catalyst.schedule")
 SCAN_PHASES = ((dt.time(8, 50), "0850"), (dt.time(9, 5), "0905"), (dt.time(9, 15), "0915"))
+EVENING_SCAN = dt.time(21, 30)
+EVENING_DAYS = (0, 1, 2, 3, 4, 6)
 RISK_TIMES = ((dt.time(10), "risk1000"), (dt.time(11), "risk1100"), (dt.time(13, 5), "risk1305"),
               (dt.time(14), "risk1400"), (dt.time(14, 50), "risk1450"))
 SETTLE_TIMES = ((dt.time(15, 20), "settle1520"), (dt.time(17, 45), "settle1745"), (dt.time(20, 30), "settle2030"))
@@ -27,6 +31,21 @@ def due(now, times, *, window=None):
         since = now - now.replace(hour=starts.hour, minute=starts.minute, second=0, microsecond=0)
         if since >= dt.timedelta() and (window is None or since < window):
             return phase
+    return None
+
+
+def next_scan(now, upcoming=None):
+    """Describe the next planned window without reaching out to the calendar feed."""
+    for offset in range(7):
+        day = now.date() + dt.timedelta(days=offset)
+        times = list(SCAN_PHASES) if day.weekday() < 5 and (not upcoming or day == now.date() or day >= upcoming) else []
+        if day.weekday() in EVENING_DAYS:
+            times.append((EVENING_SCAN, "evening"))
+        for starts, phase in times:
+            stamp = dt.datetime.combine(day, starts, now.tzinfo)
+            if stamp > now:
+                target = day if phase != "evening" else upcoming if upcoming and upcoming > day else None
+                return {"phase": phase, "at": stamp.isoformat(), "day": target.isoformat() if target else None}
     return None
 
 
@@ -52,12 +71,12 @@ def scheduled(db, now):
         if phase := due(now, SETTLE_TIMES, window=dt.timedelta(minutes=75)):
             if not state(db, day, phase):
                 yield "settle", phase, 140
-    if clock >= dt.time(21, 30) and now.weekday() in (0, 1, 2, 3, 4, 6):
+    if clock >= EVENING_SCAN and now.weekday() in EVENING_DAYS:
         if not state(db, day, "evening_done"):
             yield "scan", "evening", 150
 
 
-def serve(path, stop, excluded_codes):
+def serve(path, stop, excluded_codes, ifind_token=lambda: None):
     with ExitStack() as stack:
         while not stop.is_set():
             try:
@@ -66,9 +85,9 @@ def serve(path, stop, excluded_codes):
             except BlockingIOError:
                 stop.wait(5)
         if not stop.is_set():
-            dispatch(path, stop, excluded_codes)
+            dispatch(path, stop, excluded_codes, ifind_token)
 
-def dispatch(path, stop, excluded_codes):
+def dispatch(path, stop, excluded_codes, ifind_token=lambda: None):
     children = {}
     retry = {}
     retry_count = {}
@@ -105,13 +124,15 @@ def dispatch(path, stop, excluded_codes):
                     key = job, phase
                     if job in children or instant < retry.get(key, 0):
                         continue
+                    if job == "scan" and lock_busy(path, "catalyst-scan"):
+                        continue
                     count = retry_count.get(key, 0)
                     limit = 7 if job == "auction" else 2 if job == "scan" else 1
                     if count >= limit:
                         continue
                     attempt = subprocess.Popen([sys.executable, "-m", "market_ladder", "catalyst", job, "--db",
                                                 str(path.resolve()), "--day", day.isoformat(), "--phase", phase],
-                                               cwd=ROOT)
+                                               cwd=ROOT, env=child_environment(ifind_token()) if job == "scan" else None)
                     retry_count[key] = count + 1
                     retry[key] = instant + (13 if job == "auction" else 45)
                     children[job] = attempt, instant + seconds

@@ -3,7 +3,8 @@
 import datetime as dt
 import json
 
-PHASES = ("evening", "0850", "0905", "0915")
+PHASES = ("evening", "0850", "0905", "0915", "manual")
+MANUAL_RESULT = "盘前催化扫描结果 "
 
 
 def dump(value):

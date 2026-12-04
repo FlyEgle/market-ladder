@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 from market_ladder.review import collector as dashboard
+from market_ladder.review import universe as master
 from market_ladder.watch import selector as observation
 from market_ladder.review import lhb as research
 from market_ladder.review import details as stock_details
@@ -64,6 +65,8 @@ class CloseTests(unittest.TestCase):
                 "api_rows": lambda rows: rows, "bao_connection": lambda: fake_bao, "close_snapshot":lambda *_: quotes,
                 "full_industries": lambda *_: {}, "current_annotations":lambda *_:{}, "prior_concepts":lambda *_:(None,None),
                 "day_history": daily, "enrich_review":lambda _, result,*rest: result,
+                "verified_master": lambda _,root,day,*rest,**options:
+                    (master.metadata(json.loads((root/f"bao-master-{day}.json").read_text())),None),
             }.items():
                 mocks.enter_context(patch.object(dashboard,attr,side_effect=value))
             mocks.enter_context(patch.object(dashboard.dt, "datetime", Clock))
@@ -95,6 +98,30 @@ class CloseTests(unittest.TestCase):
             with self.subTest(count=count,total=total,official=official), self.assertRaises(dashboard.ArchiveDeferred):
                 self.collect(count,candidate_count=total,official=official)
 
+    def test_master_repairs_missing_growth_board_and_refuses_incomplete_quotes(self):
+        def row(symbol):
+            return {"code":symbol[:2]+"."+symbol[2:],"type":"1","status":"1","ipoDate":"2019-01-01","outDate":""}
+        prior = DAY-dt.timedelta(days=1)
+        symbols = ("sh600000","sz000001","sz301212","sh688001")
+        incomplete = [row(symbol) for symbol in symbols if not symbol.startswith("sz30")]
+        with TemporaryDirectory() as folder:
+            provider=Path(folder)
+            (provider/f"bao-master-{prior}.json").write_text(json.dumps([row(symbol) for symbol in symbols]))
+            cached=provider/f"bao-master-{DAY}.json"
+            cached.write_text(json.dumps(incomplete))
+            bs=Mock()
+            bs.query_stock_basic.return_value=incomplete
+            bs.query_all_stock.return_value=[{"code":row(s)["code"]} for s in symbols]
+            with patch.object(master,"api_rows",side_effect=lambda rows:rows):
+                rebuilt,note=master.verified_master(bs,provider,DAY,symbols,None,historical=True)
+            self.assertEqual(master.active(rebuilt,DAY),set(symbols))
+            self.assertIn("补核 1 只",note)
+            self.assertEqual(master.quote_gaps(symbols,set(symbols)-{"sz301212"},.95),["创业板 0/1"])
+            cached.write_text(json.dumps(incomplete))
+            bs.query_all_stock.return_value=incomplete
+            with patch.object(master,"api_rows",side_effect=lambda rows:rows), self.assertRaises(master.UniverseIncomplete):
+                master.verified_master(bs,provider,DAY,symbols,None,historical=True)
+            self.assertEqual(json.loads(cached.read_text()),incomplete)
 
 
 class DisclosureTests(unittest.TestCase):

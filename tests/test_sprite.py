@@ -50,6 +50,78 @@ class MonitoringTests(unittest.TestCase):
                 self.assertIn("核按钮风险",tone(symbol,hard)["label"])
 
 
+    def test_live_resubscribe_preserves_active_history_and_queued_alerts(self):
+        kept, removed, added = "sh600000", "sh600001", "sz300005"
+        def stock(symbol):
+            return {"symbol":symbol,"name":"样本","code":symbol[2:],"close":10,"tags":[]}
+        stocks = {symbol:stock(symbol) for symbol in (kept, removed)}
+        original = list(stocks.values())
+        old = Mock()
+        feed = sprite_feeds.QuotesFeed(original, client=old)
+        feed.validate_at = feed.partial_at = 50
+        feed.validated.add(kept)
+        tape = Tape(original,{})
+        tape.cooldowns[(kept, SWEEP)] = 123
+        tape.ticks[kept].append("keep")
+        tape.ticks[removed].append("remove")
+        groups = [{"kind":"concept","key":"raw","codes":[kept,removed]}]
+        sector_tape = sprite.SectorTape(groups)
+        sector_tape.hits["raw"] = {kept:123,removed:124}
+        worker = SimpleNamespace(stocks=dict(stocks))
+        latest = {kept:"live",removed:"old"}
+        pool = {"stocks":[stock(kept),{**stock(added),"primaryRole":"DS研判"}],
+                "sectors":[{**groups[0],"codes":[kept,added]}]}
+        with closing(feed):
+            changed = sprite.replace_subscriptions(stocks,latest,pool,feed,tape,sector_tape,worker)
+            self.assertEqual(changed,{added})
+            self.assertEqual(feed.symbols,[kept,added])
+            self.assertIs(feed.tdx,old)
+            old.close.assert_not_called()
+            self.assertEqual(feed.validated,{kept})
+            self.assertEqual((feed.validate_at,feed.partial_at),(0,0))
+        self.assertEqual(latest,{kept:"live"})
+        self.assertEqual(list(tape.ticks[kept]),["keep"])
+        self.assertNotIn(removed,tape.ticks)
+        self.assertEqual(tape.cooldowns[(kept, SWEEP)],123)
+        self.assertEqual(sector_tape.hits["raw"],{kept:123})
+        self.assertIn(removed,worker.stocks)
+        self.assertEqual(worker.stocks[added]["primaryRole"],"DS研判")
+        self.assertLess(sprite.POOL_CHECK_SECONDS,15)
+
+    def test_intraday_run_polls_new_subscription_within_six_seconds(self):
+        started = dt.datetime(2026,12,2,10,0,tzinfo=SHANGHAI)
+        elapsed = [0]
+        class TradeClock(dt.datetime):
+            @classmethod
+            def now(cls, tz=None):
+                if elapsed[0]>=9:
+                    return started.replace(hour=15,minute=5)
+                return started+dt.timedelta(seconds=elapsed[0])
+
+        def stock(symbol):
+            return {"symbol":symbol,"code":symbol[2:],"name":"样本","close":10,"tags":[]}
+        base = {"sourceDate":"2026-12-01","sectors":[],"issues":[],"stocks":[stock("sh600000")]}
+        added = {**base,"stocks":[*base["stocks"],stock("sz300005")]}
+        args = SimpleNamespace(day=DAY,db=Path("archive.sqlite3"),source="tencent",tdx=None,seconds=None,output=None,send=False)
+        feed = sprite_feeds.QuotesFeed(base["stocks"])
+        polled = []
+
+        def poll():
+            polled.append((elapsed[0],tuple(feed.symbols)))
+            return []
+
+        with closing(open_store(":memory:")) as db:
+            db.execute("INSERT INTO sprite_sessions VALUES(?)",(STAMP,))
+            with (patch.object(sprite,"QuotesFeed",return_value=feed),patch.object(feed,"poll",side_effect=poll),
+                  patch.object(sprite,"warm_references"),patch.object(sprite,"load_pool",return_value=added) as load,
+                  patch.object(sprite,"archive_tencent"),patch.object(sprite,"AlertWorker",return_value=Mock(stocks={})),
+                  patch.object(sprite.dt,"datetime",TradeClock),
+                  patch.object(sprite.time,"monotonic",side_effect=lambda:elapsed[0]),
+                  patch.object(sprite.time,"sleep",side_effect=lambda delay:elapsed.__setitem__(0,elapsed[0]+delay))):
+                sprite.run(db,args,base,view=[{}])
+        load.assert_called_once()
+        self.assertEqual(polled,[(0,("sh600000",)),(3,("sh600000",)),(6,("sh600000","sz300005"))])
+
     def test_lunch_half_open_primary_is_replaced_without_closing_healthy(self):
         good, bad, fresh = Mock(), Mock(), Mock()
         good.quotes.return_value = SimpleNamespace(empty=False,to_dict=lambda _: [
@@ -113,9 +185,9 @@ class MonitoringTests(unittest.TestCase):
         args = SimpleNamespace(db="archive",day=DAY)
         for changed in (0,1):
             updates, stopped = Queue(), threading.Event()
-            cached = ({"b":({1:3},{})},{"a":0,"b":12})
+            cached = ({"b":({1:3},{})},{"a":{"fullDays":0,"source":None},"b":{"fullDays":12,"source":"1分钟基准"}})
             ready = ({"a":({1:4},{})},{"a":12})
-            with (patch.object(preparation,"open_store",return_value=Mock()),
+            with (patch.object(preparation,"open_store",return_value=open_store(":memory:")),
                   patch.object(preparation,"references",side_effect=[cached,ready]) as load,
                   patch.object(preparation,"prepare",return_value=changed) as prepare):
                 preparation.warm_references(args,["a","b"],updates,stopped)

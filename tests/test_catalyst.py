@@ -9,11 +9,16 @@ from decimal import Decimal as D
 from pathlib import Path
 from unittest.mock import Mock, patch
 
-from market_ladder.catalyst import parsers, pipeline as c, results, session, store
+from market_ladder.catalyst import selection
+from market_ladder.catalyst import manual, parsers, pipeline as c, results, session, store
+from market_ladder.catalyst import event_research as research
 from market_ladder.catalyst import funnel as f
 from market_ladder.catalyst import scheduler as schedule
 from market_ladder.feeds import disclosures as sources
+from market_ladder.feeds import ifind
+from market_ladder.feeds import event_research as event_feeds
 from market_ladder.core.db import connect_sqlite, initialize
+from market_ladder.core.locks import database_lock
 from market_ladder.paths import ROOT
 from market_ladder.feeds.market import SHANGHAI, quote_records
 from market_ladder.watch.adjustments import read_pool
@@ -65,6 +70,106 @@ class StartupTests(unittest.TestCase):
 
 
 class SourceTests(unittest.TestCase):
+    def test_yahoo_daily_bar_open_label_does_not_qualify_before_us_close(self):
+        dates=[at(22,30,day=DAY-dt.timedelta(days=n)).timestamp() for n in (2,1,0)]
+        data={"chart":{"result":[{"timestamp":dates,"indicators":{"quote":[{"close":[100,102,150]}]}}]}}
+        previous,latest,close,move=event_feeds.closed_returns(data,at(23,30))
+        self.assertEqual((previous,latest,close.date(),close.hour),(DAY-dt.timedelta(days=2),PRIOR,DAY,5))
+        self.assertAlmostEqual(move,2.)
+
+    def test_overseas_sector_falls_back_when_primary_returns_only_yesterdays_archive(self):
+        prior = DAY-dt.timedelta(days=2)
+        delayed = ([{"date": day.strftime("%m/%d/%Y"), "close": price}
+                    for day,price in ((prior, "99"),(PRIOR,"100"))])
+        opens = [at(22,30,day=day).timestamp() for day in (PRIOR,DAY)]
+        nasdaq = {"data":{"tradesTable":{"rows":delayed}}}
+        backup = {"chart":{"result":[{"timestamp":opens,"indicators":{"quote":[{"close":[100,103]}]}}]}}
+        def reply(url, **_options):
+            return backup if "yahoo.com" in url else nasdaq
+        feed=Mock()
+        feed.read.return_value=b""
+        feed.get_json.side_effect=reply
+        with patch.object(event_feeds,"Feed") as source:
+            source.return_value.__enter__.return_value=feed
+            report=event_feeds.overnight_sectors(at(8,50,day=DAY+dt.timedelta(days=1)))
+        self.assertEqual((report["state"],report["count"]),("ok",4))
+        self.assertTrue(all(row["session"]==DAY.isoformat() and row["provider"]=="Yahoo" and not row["stale"]
+                            for row in report["rows"]))
+
+    def test_tencent_uses_one_batch_and_ignores_backup_cooldowns(self):
+        fields = [""] * 34
+        fields[30] = "2026-12-03 16:00:01"
+        lines = []
+        for symbol, move in (("SPY", 1), ("SMH", 1.5), ("XLK", 2), ("XLE", -3), ("XLB", 0)):
+            fields[3], fields[4] = str(100 + move), "100"
+            lines.append('v_us' + symbol + '="' + "~".join(fields) + '";')
+        now = at(8, 50, day=DAY + dt.timedelta(days=1))
+        with patch.object(event_feeds, "Feed") as source:
+            feed = source.return_value.__enter__.return_value
+            feed.read.return_value = "\n".join(lines).encode("gb18030")
+            report = event_feeds.overnight_sectors(now, {"Yahoo": (now + dt.timedelta(minutes=15)).isoformat()})
+        feed.read.assert_called_once_with(event_feeds.QQUOTE + "usSPY,usSMH,usXLK,usXLE,usXLB")
+        self.assertEqual((report["state"], report["count"]), ("ok", 4))
+        self.assertTrue(all(row["provider"] == "腾讯" and row["session"] == TARGET for row in report["rows"]))
+        self.assertAlmostEqual(next(row["relative"] for row in report["rows"] if row["symbol"] == "XLE"), -4)
+        only_intraday = feed.read.return_value.replace(b"16:00:01", b"15:59:59")
+        self.assertFalse(event_feeds.tencent_returns(only_intraday, now, ("SPY", "SMH")))
+
+    def test_us_return_uses_last_completed_holiday_session(self):
+        eastern = event_feeds.US_TZ
+        self.assertEqual(event_feeds.latest_closed_us(dt.datetime(2026, 11, 26, 17, tzinfo=eastern)),
+                         dt.date(2026, 11, 25))
+        self.assertEqual(event_feeds.latest_closed_us(dt.datetime(2026, 11, 27, 13, 1, tzinfo=eastern)),
+                         dt.date(2026, 11, 27))
+        self.assertEqual(event_feeds.latest_closed_us(dt.datetime(2026, 4, 3, 17, tzinfo=eastern)),
+                         dt.date(2026, 4, 2))
+
+    def test_regulator_budget_and_consecutive_failure_cooldown(self):
+        with patch.object(event_feeds, "Feed") as source:
+            source.return_value.__enter__.return_value.read.side_effect = sources.SourceError("ReadTimeout")
+            error = event_feeds.regulator_events(PRIOR)
+        source.assert_called_once_with(event_feeds.SASAC, interval=.6, deadline=4)
+        self.assertEqual(error["state"], "error")
+        midnight = at(0, 0)
+        c.apply_sasac_cooldown(error, {}, midnight)
+        self.assertNotIn("retryAt", error)
+        repeated = {"state": "error"}
+        c.apply_sasac_cooldown(repeated, error, midnight)
+        self.assertEqual(dt.datetime.fromisoformat(repeated["retryAt"]), midnight + dt.timedelta(days=1))
+
+    def test_ifind_parses_sse_and_keeps_credentials_off_command_line(self):
+        frame = b'event: message\ndata: {"id":1,\ndata: "result":{"ok":true}}\n\n'
+        curl = Mock(stdout=frame+b'\n200', stderr=b'HTTP/2 200\r\ncontent-type: text/event-stream\r\nmcp-session-id: test-session\r\n')
+        headers = {"Authorization":"test-only-key"}
+        with patch.object(ifind.subprocess,"run",return_value=curl) as run:
+            self.assertEqual(ifind.rpc(headers,"initialize",request_id=1),{"ok":True})
+        self.assertEqual(headers["Mcp-Session-Id"],"test-session")
+        self.assertNotIn("test-only-key"," ".join(run.call_args.args[0]))
+        self.assertIn(b"test-only-key",run.call_args.kwargs["input"])
+
+    def test_ifind_financial_news_keeps_sources_and_never_uses_seen_as_published(self):
+        records = [{"资讯标题":"<b>化工新闻</b>","URL":"https://example.com/story","信息来源":"财闻"},
+                   {"资讯标题":"化工新闻","URL":"https://example.com/story"},
+                   {"资讯标题":"另一个线索","URL":"javascript:alert(1)"},{"备注":"热度算法说明"}]
+        payload = {"code":1,"data":{"result":records}}
+        result = ifind.parse_news({"content":[{"type":"text","text":json.dumps(payload)}]},at(21,30))
+        self.assertEqual(result,[{"title":"化工新闻","url":"https://example.com/story","source":"财闻","seen":at(21,30).isoformat()},
+                                 {"title":"另一个线索","url":"","source":"","seen":at(21,30).isoformat()}])
+
+    def test_ifind_uses_only_the_read_only_news_call_and_stops_on_restriction(self):
+        key = "test-only-credential-value"
+        result = {"structuredContent":{"code":1,"data":{"result":[{"资讯标题":"样本头条"}]}}}
+        with patch.object(ifind,"rpc",side_effect=[{"protocolVersion":"2025-03-26"},{},result]) as rpc, \
+                patch.object(ifind.time,"sleep"), patch.object(ifind,"clock",return_value=at(21,30)):
+            self.assertEqual(ifind.fetch_news(key)["count"],1)
+        self.assertEqual([call.args[1] for call in rpc.call_args_list],["initialize","notifications/initialized","tools/call"])
+        self.assertEqual(rpc.call_args.args[2],{"name":"search_trending_news","arguments":{"time_scope":"24小时","size":10}})
+        with patch.object(ifind,"rpc",side_effect=sources.Restricted("暂不可用")) as rpc:
+            failure=ifind.fetch_news(key)
+        self.assertIn("retryAt",failure)
+        self.assertNotIn(key,str(failure))
+        rpc.assert_called_once()
+
     def test_cn_midnight_preserves_date_and_direct_exchange_code(self):
         row = {"secCode": "688543", "secName": "示例股票", "announcementTitle": "签订<b>重大合同</b>",
                "announcementId": "42", "announcementTime": int(at(0, 0).timestamp()*1000),
@@ -137,9 +242,97 @@ class SourceTests(unittest.TestCase):
 
 
 class EligibilityTests(unittest.TestCase):
+    def test_order_currency_table_revenue_share_and_engineering(self):
+        kind = parsers.announcement_kind("关于子公司签署日常经营重大合同的公告")
+        original = "订单总金额（金额不包含未来续约费用并以交付进度及对账结果为准）为1.45亿美元，折合人民币约9.72亿元。履约期限至2027年12月31日。占公司最近一个会计年度经审计营业收入的23.1%。"
+        proof, reason = parsers.verify(kind,"日常经营重大合同",original,explain=True)
+        self.assertIsNone(reason)
+        self.assertEqual((proof["yuan"],proof["revenueRatio"],proof["longCycle"]),(972_000_000,23.1,False))
+        self.assertTrue(f.order_strength(proof,{"floatCap":30_000_000_000})["elastic"])
+        values = {
+            "采购金额2,000万美元":136_000_000,
+            "预计订单金额2,000万欧元":146_000_000,
+            "含税总金额1.2亿港元":102_000_000,
+            "采购金额（万元） 32,500":325_000_000,
+            "采购金额（单位：万元） 32,500":325_000_000,
+        }
+        for text, amount in values.items():
+            with self.subTest(text=text):
+                self.assertEqual(parsers.verify(kind,"采购重大合同",text)["yuan"],amount)
+        proof = parsers.verify(kind,"日常市政环保合同","中标金额为1.2亿元，履约期限为三年。")
+        proof = f.order_strength(proof,{"floatCap":1_000_000_000},{"typical":60_000_000})
+        self.assertEqual((proof["floatCapRatio"],proof["longCycle"],proof["elastic"]),(12.,True,True))
+        self.assertEqual(f.decision({"events":[{"source":"cninfo","proof":proof}]})["state"],"doubt")
+        self.assertAlmostEqual(f.order_strength(proof,{},{"typical":60_000_000})["liquidityMultiple"],.1333333)
+
+    def test_formal_majority_transaction_profit_sale_and_regulatory_warning(self):
+        title = "关于筹划重大资产重组暨关联交易的提示性公告"
+        body = "公司拟以支付现金的方式购买胜创光电51%的股权。交易尚需履行审批程序。"
+        proof, reason = parsers.verify(parsers.announcement_kind(title),title,body,explain=True)
+        self.assertIsNone(reason)
+        self.assertEqual((proof["kind"],proof["stage"]),("并购或控制权取得","审批待交割"))
+        self.assertIsNone(parsers.verify(parsers.CONTROL_TAKE,title,body.replace("51%","20%")))
+        title = "关于转让控股子公司部分股权的公告"
+        body = "本次交易预计将增加公司2026年度归属于上市公司股东的净利润约33.0亿元。"
+        proof = parsers.verify(parsers.announcement_kind(title),title,body)
+        self.assertEqual(proof["yuan"],3_300_000_000)
+        self.assertIsNone(parsers.verify(parsers.ASSET_SALE,title,"转让价款33亿元。目标公司上期净利润1亿元。"))
+        self.assertEqual(research.review_notice("关于收到上交所就购买股权资产发出的问询函的公告")["kind"],"监管问询")
+        self.assertTrue(parsers.negative_notice("股权转让与16亿元赔偿风险",DAY))
+        self.assertEqual(parsers.risk_kind("公司不存在退市风险"),None)
+
+    def test_producer_purity_and_board_with_no_limits(self):
+        symbols = ("sh603986","sh688110","sz000034","sh600489","sh600547","sh600916")
+        names = ("兆易创新","东芯股份","神州数码","中金黄金","山东黄金","中国黄金")
+        captions = {"存储芯片":symbols[:3],"黄金概念":symbols[3:],
+                    "C39计算机、通信和其他电子设备制造业":symbols[:2],
+                    "F51批发业":(symbols[2],symbols[5]),"B09有色金属矿采选业":symbols[3:5]}
+        quotes = {symbol:{"name":name,"previous":"10","close":close,"amount":amount}
+                  for symbol,name,close,amount in zip(symbols,names,("10.2","10.3","10.8","10.4","10.2","10"),
+                                                     (200e6,150e6,5000e6,230e6,200e6,600e6))}
+        session = {"marketQuotes":quotes,"stocks":[],"membership":[
+            {"kind":"concept" if name in ("存储芯片","黄金概念") else "industry",
+             "full":True,"name":name,"symbols":members} for name,members in captions.items()]}
+        for theme, expected in (("存储芯片",symbols[:2]),("黄金",symbols[3:5])):
+            result = f.theme_targets({"topics":[theme],"stocks":{}},session,{symbols[2],symbols[5]},set(),set())
+            self.assertEqual(set(result[0][3]),set(expected))
+        self.assertEqual(f.theme_strength("黄金概念",session),{"count":0,"ratio":0.,"median":2.})
+        self.assertEqual(f.headline_topics("美股闪迪、美光科技及SK海力士盘中大涨"),["存储芯片"])
+        self.assertEqual(f.headline_topics("存储芯片价格有望大涨"),[])
+
+    def test_storage_anchors_keep_their_purity_and_exempt_broad_industry_labels(self):
+        shannon, demingli, giga, peer, loosely_related = "sz300475", "sz001309", "sh603986", "sh688009", "sz000034"
+        symbols = (shannon, demingli, giga, peer, loosely_related)
+        records = [{"kind":"concept","name":"存储芯片","symbols":symbols,"full":True},
+                   {"kind":"industry","name":"批发业","symbols":[shannon, loosely_related]},
+                   {"kind":"industry","name":"电子","symbols":[peer]}]
+        records.extend({"kind":"concept","name":f"宽基标签{i}","symbols":[shannon, demingli, giga]} for i in range(28))
+        session = {"membership":records,"marketQuotes":{
+            symbol:{"name":"主体"+symbol, "amount":600e6} for symbol in symbols}}
+        group = f.theme_targets({"topics":["存储芯片"],"stocks":{}}, session, set(), set(), set())[0]
+        ranked = list(group[3])
+        self.assertEqual(set(ranked[:3]), {shannon, demingli, giga})
+        self.assertEqual(ranked[3], peer)
+        self.assertNotIn(loosely_related, ranked)
+
+    def test_growth_stocks_count_10_percent_price_moves_without_limit_ups(self):
+        days = [(DAY-dt.timedelta(days=n)).isoformat() for n in range(65,0,-1)]
+        bars = {date:{"close":"10","preclose":"10","high":"10","tradestatus":"1","amount":"62000000","isST":"0"}
+                for date in days}
+        for date in days[6:8]:
+            bars[date].update(close="11.0",high="11.2")
+        symbol="sh688096"
+        history=f.historical_inputs(bars,days,symbol)
+        self.assertEqual((history["bigDays60"],history["limitUps60"]),(2,0))
+        self.assertEqual(f.core_quality(history,symbol),"弹性前排")
+        self.assertIsNone(f.core_quality(history,"sh600096"))
+
     def test_framework_and_contract_without_explicit_amount_do_not_qualify(self):
-        self.assertIsNone(parsers.announcement_kind("签订重大合同暨战略框架协议"))
-        self.assertIsNone(parsers.announcement_kind("关于被确定为第一中标候选人的公告"))
+        for title, subtitle in (("签订重大合同暨战略框架协议", "框架意向协议无约束金额"),
+                                ("关于被确定为第一中标候选人的公告", "仅为预中标或候选人")):
+            proof, reason = parsers.verify(parsers.announcement_kind(title), title, "金额100亿元。", explain=True)
+            self.assertIsNone(proof)
+            self.assertIn(subtitle, reason)
         kind = parsers.announcement_kind("关于签订重大合同的公告")
         self.assertIsNone(parsers.verify(kind, "重大合同", "合同金额涉及商业秘密不予披露。其他资产收入120亿元。"))
         result = parsers.verify(kind, "重大合同", "合同金额：人民币585,600,000元（含税）。")
@@ -313,10 +506,62 @@ class ArchiveTests(unittest.TestCase):
         self.db = connect_sqlite(self.path)
         self.addCleanup(self.db.close)
         initialize(self.db)
+        for name, value in (("regulator_events",{"state":"ok","rows":[]}),("overnight_sectors",{"state":"ok","rows":[]}),
+                            ("research_notices",[])):
+            started = patch.object(c,name,return_value=value)
+            started.start()
+            self.addCleanup(started.stop)
 
     def prepare(self, rows, *, phase="0915", stamp=None, status="ok"):
         with self.db:
             store.write_scan(self.db, TARGET, phase, "system", {"state":status,"rows":rows}, stamp or at(9,18))
+
+    def test_regulator_and_two_company_filings_group_and_denied_ticker_stays_risk(self):
+        original = "中国特种化工集团有限公司（以下简称中国特化集团）的工商登记手续已完成，" \
+                   "相关股份管理职责托管予中国特化集团负责，后续划转尚需履行法定程序"
+        group = "中国特种化工集团有限公司"
+        notice = research.review_notice("关于公司实际控制人拟发生变更的进展公告", original)
+        self.assertEqual((notice["status"],notice["subject"]),("pending",group))
+        direct = (( "sz002226","江南化工"),("sz002246","北化股份"))
+        denied_symbol = "sh603030"
+        stock_data = {"date": PRIOR.isoformat(), "marketQuotes": {symbol:{"name":name} for symbol,name in
+                      (*direct, (denied_symbol,"全筑股份"))}}
+        before=at(8,55)
+        with self.db:
+            store.store_event(self.db,{**event("party"),"source":"sasac","url":"https://www.sasac.gov.cn/event",
+                "title":"关于组建"+group+"的公告","stocks":{},"review":{"kind":"央企组建","status":"verified","subject":group}})
+            for symbol,name in direct:
+                item={**event(symbol,symbol),"title":"关于公司实际控制人拟发生变更的进展公告",
+                      "stocks":{symbol:name},"review":notice}
+                item.pop("proof")
+                store.store_event(self.db,item)
+            risk={**event("denial",denied_symbol),"title":"关于股票停牌核查的公告","stocks":{denied_symbol:"全筑股份"},
+                  "review":research.review_notice("关于股票停牌核查的公告","子公司不涉及光刻机业务，截至目前尚未开展业务")}
+            risk.pop("proof")
+            store.store_event(self.db,risk)
+            store.write_scan(self.db,TARGET,"0850","ifind",{"state":"ok","rows":[
+                {"title":"全筑股份：核查工作完成，明日复牌","url":"https://example.com/news","seen":at(8,54).isoformat()},
+                {"title":"江南化工：拟重大重组","url":"https://example.com/future","seen":at(9,22).isoformat()}]},before)
+        cards=research.research_cards(self.db,TARGET,at(15,0,day=PRIOR),before,at(9,20),stock_data,set())
+        self.assertEqual(len(cards),2)
+        self.assertEqual({row["symbol"] for row in cards[0]["targets"]},{symbol for symbol,_ in direct})
+        self.assertEqual(len(cards[0]["evidence"]),3)
+        self.assertEqual(cards[1]["status"],"risk")
+        self.assertEqual(cards[1]["denyTopics"],["光刻机"])
+        self.assertEqual(len(cards[1]["evidence"]),2)
+        self.assertFalse(any(item.get("published") for item in cards[1]["evidence"] if item["source"]=="ifind"))
+
+    def test_overnight_mapping_requires_both_relative_move_and_issuer_release(self):
+        us={"rows":[{"symbol":"SMH","stale":False,"relative":2.2,"change":1.1,"previous":"2026-12-01",
+                     "closeAt":at(5,0).isoformat()}],"releases":[]}
+        self.assertFalse(list(research.us_events(us,at(9,20))))
+        us["releases"]=[{**event("ir"),"source":"us-ir","published":at(1,0).isoformat(),
+                         "seen":at(8,45).isoformat(),"topics":["光模块"],"stocks":{}}]
+        release,=research.us_events(us,at(9,20))
+        self.assertEqual(release["proof"]["kind"],"隔夜公告与板块共振")
+        self.assertEqual(release["topics"],["光模块"])
+        us["rows"][0]["stale"]=True
+        self.assertFalse(list(research.us_events(us,at(9,20))))
 
     def test_first_seen_is_not_replaced_by_later_source_batch(self):
         original = event()
@@ -382,6 +627,17 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(merged["intraday"][0][0],"0930")
         self.assertEqual(merge_catalyst_detail({}, {}, row)["announcements"][0]["source"],"巨潮资讯")
 
+    def test_report_distinguishes_unscanned_successful_empty_and_partial(self):
+        self.assertIsNone(results.report(self.db,TARGET,set())["collection"])
+        self.prepare([],phase="0850",stamp=at(8,52))
+        report = results.report(self.db,TARGET,set())
+        self.assertEqual(report["collection"], {"phase":"0850","state":"ok","stamp":at(8,52).isoformat()})
+        self.assertFalse(report["rows"])
+        for phase, status, stamp in (("0905","partial",at(9,6)), ("0915","error",at(9,16))):
+            with self.db:
+                store.write_scan(self.db,TARGET,phase,"system",{"state":status},stamp)
+            self.assertEqual(results.report(self.db,TARGET,set())["collection"]["state"],status)
+
     def test_late_lock_before_open_still_schedules_auction(self):
         self.prepare([stock()],phase="0850",stamp=at(8,52))
         self.assertEqual(session.lock_pool(self.db,DAY,at(9,27),set())["state"],"locked")
@@ -407,7 +663,7 @@ class ArchiveTests(unittest.TestCase):
         calls = [call.args[1] for call in fetch.call_args_list]
         self.assertEqual(calls[:3],[deal["url"],forecast["url"],hard["url"]])
         self.assertEqual(len(calls),28)
-        self.assertEqual(store.cached_event(self.db,forecast)["proofVersion"],2)
+        self.assertEqual(store.cached_event(self.db,forecast)["proofVersion"],c.PROOF_VERSION)
 
     def test_nontrading_day_has_no_pool_or_automation(self):
         with self.db:
@@ -487,7 +743,7 @@ class ArchiveTests(unittest.TestCase):
                 patch.object(c,"overseas",return_value={"state":"ok","rows":[],"count":5}), \
                 patch.object(c,"popularity",return_value={"state":"error","count":0}), \
                 patch.object(c,"pdf_text",return_value="合同金额：人民币5亿元。"), \
-                patch.object(c,"day_history",return_value=bars):
+                patch.object(selection,"day_history",return_value=bars):
             c.scan(self.db, DAY, "0915", set())
         self.assertEqual(cninfo.call_args.args,(PRIOR,DAY))
         self.assertEqual(store.state(self.db,TARGET,"0915")["state"],"partial")
@@ -506,6 +762,85 @@ class ArchiveTests(unittest.TestCase):
         report = results.report(self.db,TARGET,set())
         self.assertAlmostEqual(report["metrics"]["close"],(10.8/10.4-1)*100)
         self.assertAlmostEqual(report["metrics"]["nextHigh"],(11.6/10.4-1)*100)
+
+    def test_next_scan_lists_evening_for_tomorrow_then_premarket_supplement(self):
+        tomorrow = DAY + dt.timedelta(days=1)
+        self.assertEqual(schedule.next_scan(at(18,30),tomorrow),
+                         {"phase":"evening","at":at(21,30).isoformat(),"day":tomorrow.isoformat()})
+        self.assertEqual(schedule.next_scan(at(21,30),tomorrow),
+                         {"phase":"0850","at":at(8,50,day=tomorrow).isoformat(),"day":tomorrow.isoformat()})
+        self.assertEqual(schedule.next_scan(at(8,52),tomorrow)["phase"],"0905")
+
+    def test_manual_target_uses_verified_holidays_and_exact_session_boundaries(self):
+        friday = DAY + dt.timedelta(days=1)
+        monday = DAY + dt.timedelta(days=4)
+        dates = [TARGET, monday.isoformat()]
+        self.assertEqual(session.manual_target(at(9,19,59),dates),TARGET)
+        self.assertIsNone(session.manual_target(at(9,20),dates))
+        self.assertIsNone(session.manual_target(at(15,14,59),dates))
+        self.assertEqual(session.manual_target(at(15,15),dates),monday.isoformat())
+        self.assertEqual(session.manual_target(at(10,0,day=friday),dates),monday.isoformat())
+        self.assertEqual(session.manual_target(at(10,0,day=friday+dt.timedelta(days=1)),dates),monday.isoformat())
+        with self.db:
+            self.db.execute("INSERT INTO observation_pool VALUES (?,?,?)",(TARGET,monday.isoformat(),"{}"))
+        self.assertFalse(manual.availability(self.db,at(9,20))["allowed"])
+        self.assertTrue(manual.availability(self.db,at(15,15))["allowed"])
+        self.assertTrue(manual.availability(self.db,at(10,0,day=friday))["allowed"])
+
+    def test_manual_request_single_job_and_cooldown_shared_across_connections(self):
+        now = at(15,15)
+        with database_lock(self.path,"catalyst-scan"):
+            self.assertEqual(manual.start(self.db,self.path,now)[1],409)
+        with patch.object(manual,"Thread") as thread:
+            first, code = manual.start(self.db,self.path,now)
+            self.assertEqual(code,202)
+            with closing(connect_sqlite(self.path)) as second:
+                joined, code = manual.start(second,self.path,now)
+                self.assertEqual(code,202)
+                self.assertEqual(joined["startedAt"],first["startedAt"])
+            thread.assert_called_once()
+            worker = thread.call_args.kwargs
+        summary = {"state":"ok","targetDay":"2026-12-04","count":1}
+        child = Mock(stdout="login success\n"+store.MANUAL_RESULT+json.dumps(summary)+"\n")
+        with patch.object(manual.subprocess,"run",return_value=child) as run, patch.object(manual,"clock",return_value=at(15,16)):
+            worker["target"](*worker["args"])
+        self.assertEqual(run.call_args.args[0][-2:],["--phase","manual"])
+        self.assertEqual(manual.status(self.db,self.path,at(15,16))["targetDay"],"2026-12-04")
+        self.assertEqual(manual.start(self.db,self.path,at(15,16,44))[1],429)
+
+    def test_manual_scan_saves_future_draft_without_skipping_scheduled_evening(self):
+        friday = DAY + dt.timedelta(days=1)
+        dates = [(DAY-dt.timedelta(days=count)).isoformat() for count in range(20,0,-1)] + [TARGET,friday.isoformat()]
+        with patch.object(c,"bao_connection"), patch.object(c,"calendar",return_value=dates), \
+                patch.object(c,"clock",return_value=at(15,15)), \
+                patch.object(c,"cninfo",return_value=([],{"state":"ok","count":12})) as cninfo, \
+                patch.object(c,"cls_electric",return_value=([],{"state":"ok","count":3})), \
+                patch.object(c,"select",return_value=([stock()],False,[],[])):
+            output = c.scan(self.db,DAY,"manual",set())
+        self.assertEqual(cninfo.call_args.args,(DAY,friday))
+        self.assertEqual(output,{"state":"ok","targetDay":friday.isoformat(),"count":1,"pendingPdf":0})
+        self.assertTrue(results.report(self.db,friday.isoformat(),set())["rows"][0]["preview"])
+        self.assertIsNone(store.state(self.db,TARGET,"evening_done"))
+        self.assertFalse(store.candidates(self.db,TARGET))
+        self.assertIn(("scan","evening",150),list(schedule.scheduled(self.db,at(21,30))))
+
+    def test_manual_intraday_and_overrun_preserve_earlier_draft(self):
+        dates = [(DAY-dt.timedelta(days=count)).isoformat() for count in range(20,0,-1)] + [TARGET]
+        self.prepare([stock()],phase="manual",stamp=at(8,54))
+        with patch.object(c,"bao_connection"), patch.object(c,"calendar",return_value=dates), \
+                patch.object(c,"clock",return_value=at(9,20)), patch.object(c,"cninfo") as cninfo:
+            output = c.scan(self.db,DAY,"manual",set())
+            self.assertEqual(output["state"],"blocked")
+            cninfo.assert_not_called()
+        with patch.object(c,"bao_connection"), patch.object(c,"calendar",return_value=dates), \
+                patch.object(c,"clock",side_effect=[at(9,19,55)]*4+[at(9,20)]*4), \
+                patch.object(c,"cninfo",return_value=([],{"state":"ok"})), \
+                patch.object(c,"cls_electric",return_value=([],{"state":"ok"})), \
+                patch.object(c,"overseas",return_value={"state":"ok","rows":[]}), \
+                patch.object(c,"select",return_value=([],False,[],[])):
+            output = c.scan(self.db,DAY,"manual",set())
+        self.assertEqual(output["state"],"late")
+        self.assertEqual(store.last_draft(self.db,DAY,before=at(9,20))["rows"],[stock()])
 
     def test_schedule_never_reopens_locked_pool_and_runs_limited_risk_windows(self):
         self.prepare([stock()])
@@ -548,12 +883,135 @@ class ArchiveTests(unittest.TestCase):
         self.assertEqual(len(themes),3)
         self.assertTrue(all(t["coreCount"]==2 for t in themes))
         self.assertTrue(all(row["typical"]>=50_000_000 for row in rows))
-        self.assertEqual(rejects[0]["symbol"],"sh600099")
+        self.assertIn("sh600099", {row["symbol"] for row in rejects})
+        self.assertNotEqual(rejects[0]["symbol"],"sh600099")
         picked = next(r for r in rows if r["symbol"]==SYMBOL)
         self.assertEqual(picked["popularity"]["rank"],4)
         self.assertEqual(picked["preDecision"]["state"],"doubt")
         self.assertNotIn("sh600012",{r["symbol"] for r in rows})
         self.assertFalse(any("主题4" in theme["name"] for theme in themes))
+
+    def test_rejection_and_candidate_are_shared_with_event_cards_and_preview_caps_at_eight(self):
+        days = [(DAY-dt.timedelta(days=n)).isoformat() for n in range(65,0,-1)]
+        names = {f"sh600{n:03d}":f"样本股份{n}" for n in range(50,71)}
+        rejected_symbol = "sh600099"
+        names[rejected_symbol] = "低流动性"
+        quotes = {symbol:{"name":name,"floatCap":1e9,"amount":200e6} for symbol,name in names.items()}
+        archive = {"date":PRIOR.isoformat(),"marketQuotes":quotes,"membership":[],"stocks":[]}
+        base = {"typical":200e6,"runup":2,"limitUps60":1,"limitSamples":60,"bigDays60":1}
+        cache = {symbol:base for symbol in names}
+        cache[rejected_symbol] = {**base,"typical":42e6}
+        with self.db:
+            self.db.execute("INSERT INTO session VALUES (?,?)",(PRIOR.isoformat(),json.dumps(archive)))
+            for i,(symbol,name) in enumerate(names.items()):
+                original = {**event(str(i),symbol),"title":f"{name}重大合同公告","stocks":{symbol:name}}
+                if i < 12:
+                    original.pop("proof")
+                    original.update(checked=True,rejectionReason=f"核验原因 {i}")
+                store.store_event(self.db,original)
+        observed = at(9,10)
+        start, cutoff = at(15,0,day=PRIOR), at(9,20)
+        items = research.collect_research_items(self.db,TARGET,start,observed,cutoff,archive,set())
+        outcomes = {}
+        rows, _, _, rejected = c.select(self.db,None,days,DAY,start,cutoff,set(),cache,
+                                        research_items=items,outcomes=outcomes,observed_at=observed)
+        self.assertEqual(len(rows),8)
+        self.assertEqual(len(rejected),14)
+        reason = next(row["reason"] for row in rejected if row["symbol"]==rejected_symbol)
+        self.assertIn("4,200 万元",reason)
+        self.assertLess([row["symbol"] for row in rejected].index(rejected_symbol),
+                        [row["symbol"] for row in rejected].index("sh600050"))
+        cards=research.research_cards(self.db,TARGET,start,observed,cutoff,archive,set(),items=items,outcomes=outcomes)
+        with self.db:
+            self.prepare(rows)
+            store.write_scan(self.db,TARGET,"0915","system",{"state":"ok","rows":rows,"research":cards,"rejections":rejected},observed)
+        preview=results.report(self.db,TARGET,set())
+        self.assertEqual(len(preview["rows"]),8)
+        card_rows = [row for card in preview["research"] for row in card["targets"]]
+        self.assertEqual({row["symbol"] for row in card_rows if row["state"].startswith("已入候选池")},
+                         {row["symbol"] for row in preview["rows"]})
+        self.assertFalse(any(row["symbol"]==rejected_symbol for row in card_rows))
+        self.assertTrue(any(row["symbol"]==rejected_symbol and row["reason"]==reason for row in preview["rejections"]))
+        session.lock_pool(self.db,DAY,at(9,20),set())
+        locked=results.report(self.db,TARGET,set())
+        self.assertEqual(len(locked["rows"]),6)
+        self.assertEqual(sum(row["state"]=="综合排序未入锁定前 6" for card in locked["research"] for row in card["targets"]),2)
+
+    def test_iFinD_structured_timestamp_and_regulatory_link_retains_watch_guard(self):
+        names = {"鼎芯科技":"sh600009","金龙鱼":"sz300999","剑桥科技":"sh603083"}
+        article = {"资讯标题":"上交所向剑桥科技下发购买股权问询函","发布时间":"2026-12-02 21:51:13"}
+        timeout_payload = {"structuredContent":{"code":1,"data":{"result":[article]}}}
+        received = at(8,50)
+        parsed=ifind.parse_news(timeout_payload,received)
+        self.assertEqual((parsed[0]["published"],parsed[0]["precision"]),(at(21,51,13,day=PRIOR).isoformat(),"time"))
+        with self.db:
+            store.write_scan(self.db,TARGET,"0850","ifind",{"state":"ok","rows":[*parsed,
+                {"title":"16亿元赔偿风险！金龙鱼去年一半利润或被吞","seen":received.isoformat()},
+                {"title":"央行出手，8000亿元买断式回购操作来了","seen":received.isoformat()}]},received)
+        linked=research.ifind_leads(self.db,TARGET,names)
+        self.assertEqual({(tuple(e["stocks"]),e["review"]["kind"]) for e in linked},
+                         {(("sh603083",),"监管问询"),(("sz300999",),"大额赔偿或诉讼")})
+
+    def test_regulatory_news_does_not_put_a_counterparty_or_positive_duplicate_in_risk(self):
+        subject, seller = "sh603083", "sh600105"
+        exchange_title = "关于收到上交所对购买股权事项的问询函"
+        letter = {**event("letter",subject),"stocks":{subject:"剑桥科技"},"title":exchange_title,
+                  "review":research.review_notice(exchange_title)}
+        medium = {**event("news",subject,source="cls"),"stocks":{subject:"剑桥科技",seller:"永鼎股份"},
+                  "title":"上交所向剑桥科技下发问询函 涉收购永鼎股份所持股权"}
+        positive = {**event("positive",subject,source="cls"),"stocks":{subject:"剑桥科技"},
+                    "title":"剑桥科技：拟收购苏州鼎芯股权"}
+        for item in (letter, medium, positive):
+            item.pop("proof")
+        sale = {**event("profit",seller),"stocks":{seller:"永鼎股份"},"title":"永鼎股份关于转让控股子公司股权的公告",
+                "proof":{"kind":parsers.ASSET_SALE,"note":"原文披露预计利润影响"}}
+        items=(letter,medium,positive,sale)
+        self.assertEqual(research.risk_symbols(medium),{subject})
+        cards=research.research_cards(self.db,TARGET,at(15,0,day=PRIOR),at(9,10),at(9,20),{},set(),items=items)
+        risks=[card for card in cards if card["status"]=="risk"]
+        self.assertEqual(len(risks),1)
+        self.assertEqual({target["symbol"] for target in risks[0]["targets"]},{subject})
+        self.assertEqual(len(risks[0]["evidence"]),3)
+        self.assertEqual({r["symbol"] for card in cards if card["status"]!="risk" for r in card["targets"]},{seller})
+
+    def test_cls_legal_risks_and_denials_do_not_turn_digests_into_sector_cards(self):
+        gold, vendor = "sz300999", "sh600105"
+        common = {"proof": None, "stocks": {}, "topics": ["存储芯片"], "red": True}
+        lawsuit = {**event("oil", source="cls"), **common,
+                   "title": "50亿棕榈油诈骗案二审宣判，金龙鱼去年一半利润或被吞"}
+        denial = {**event("denial", source="cls"), **common,
+                  "title": "永鼎股份回应：公司不涉及算力租赁业务"}
+        digest = {**event("digest", source="cls"), **common, "title": "财联社12月3日早间新闻精选"}
+        symbols = {"金龙鱼": gold, "永鼎股份": vendor}
+        with patch.object(c, "Feed"):
+            c.prepare_events(self.db, [lawsuit, denial, digest], at(15, 0, day=PRIOR), at(9, 20), issuer_catalog=symbols)
+        rows = research.collect_research_items(self.db, TARGET, at(15, 0, day=PRIOR), at(9, 15), at(9, 20), {}, set())
+        cards = research.research_cards(self.db, TARGET, at(15, 0, day=PRIOR), at(9, 15), at(9, 20), {}, set(),
+                                        items=[*rows, digest])
+        self.assertEqual({(card["status"], card["targets"][0]["symbol"]) for card in cards},
+                         {("risk", gold), ("risk", vendor)})
+        self.assertEqual(next(card["denyTopics"] for card in cards if card["kind"] == "题材澄清"), ["算力租赁"])
+        self.assertIsNone(research.legal_risk_issuer(lawsuit["title"] + "，永鼎股份亦受损", symbols))
+        self.assertIsNone(parsers.risk_kind("公司不存在任何重大诉讼、仲裁"))
+        self.assertIsNotNone(research.cls_clarification("永鼎股份澄清市场传闻", ""))
+        self.assertEqual(f.headline_topics(digest["title"] + "：存储芯片价格大涨"), [])
+
+    def test_reorg_review_uses_clean_subject_or_original_title(self):
+        title = "关于实际控制人变更进展的公告"
+        sample = "将持有的中国北方化学研究院集团有限公司股权办理无偿划转"
+        self.assertEqual(research.review_notice(title, sample)["subject"], "中国北方化学研究院集团有限公司")
+        self.assertEqual(research.review_notice(title, "拟将相关国有股权无偿划转")["subject"], "")
+
+    def test_secondary_rejected_notice_for_selected_stock_is_only_in_audit(self):
+        main = {**event("main"), "title": "示例股票重大合同公告"}
+        secondary = {**event("small"), "title": "示例股票小额中标公告"}
+        rejected = {"symbol": SYMBOL, "event": secondary}
+        outcomes = {"routes": {("cninfo", "main", SYMBOL): {"route": "candidate"},
+                               ("cninfo", "small", SYMBOL): {"route": "rejection"}}}
+        cards = research.research_cards(self.db, TARGET, at(15, 0, day=PRIOR), at(9, 15), at(9, 20), {}, set(),
+                                        items=[main, secondary], outcomes=outcomes, rejections=[rejected])
+        self.assertEqual([card["title"] for card in cards], [main["title"]])
+        self.assertEqual(cards[0]["targets"][0]["evidenceStatus"], "candidate")
 
     def test_return_metrics_ignore_limit_and_missing_and_anchor_to_auction(self):
         a = stock(covered=False,auction={"status":"passed","price":10,"gap":2},dayClose=9.7,nextHigh=11)

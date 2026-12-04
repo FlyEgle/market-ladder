@@ -10,6 +10,7 @@ from contextlib import suppress
 
 from market_ladder.feeds.market import (connect_tdx, decimal, fetch_quotes, growth_board, limit_price, local_tdx,
                                        parse_concepts, price_tick, quote_records)
+from market_ladder.review.universe import quote_gaps
 
 LOG = logging.getLogger("dashboard")
 RULE_CHANGE = "2026-07-06"
@@ -28,7 +29,7 @@ def close_snapshot(directory, universe, day):
     except (OSError, AttributeError, TypeError, ValueError, KeyError):
         quotes = {}
         modified = 0
-    if len(quotes) == len(universe) or (len(quotes) >= len(universe) * MIN_CLOSE_COVERAGE
+    if len(quotes) == len(universe) or (not quote_gaps(universe, quotes, MIN_CLOSE_COVERAGE)
             and time.time() - modified < 600):
         return quotes
     quotes.update({symbol: row for symbol, row in fetch_quotes(universe - quotes.keys()).items()

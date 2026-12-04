@@ -18,23 +18,28 @@ function lhbBadges(entry) {
 
 const seatCatalogue = JSON.parse($('seat-data').textContent);
 let activeSeat;
+let seatRequest = 0;
 const seatType = kind => seatCatalogue.kinds[kind] || '类型待核';
 
+function seatAliasBadges(seat, prefix='') {
+  const aliases = new Map((seat.aliases || []).map(alias => [alias.name,alias.style]));
+  return [...aliases].map(([name,style]) => '<span class="badge seat-alias seat-signal" data-style="'+
+    esc(style || 'neutral')+'">'+prefix+esc(name)+'</span>').join(' ');
+}
+
 function seatLabels(seat) {
-  const marketAliases = [...new Set((seat.aliases || []).map(alias => alias.name))];
-  return '<span class="badge">' + esc(seatType(seat.kind)) + '</span>' +
-    marketAliases.map(alias => '<span class="badge seat-alias seat-signal" data-style="'+
-      esc(seat.aliases.find(item=>item.name===alias)?.style)+'">市场别名 · '+esc(alias)+'</span>').join('');
+  return '<span class="badge">' + esc(seatType(seat.kind)) + '</span>' + seatAliasBadges(seat,'市场别名 · ');
 }
 
 function setSeatView(view) {
   const catalogue = view === 'catalogue';
-  $('seat-view-title').textContent = catalogue ? '龙虎榜席位库' : '上榜个股';
+
+  const catalogueWasHidden = $('seat-catalogue').hidden;
   $('seat-board').hidden = catalogue;
   $('seat-catalogue').hidden = !catalogue;
   $('seat-board-note').hidden = catalogue;
   $('seat-views').querySelectorAll('button').forEach(btn => btn.setAttribute('aria-pressed', btn.dataset.seatView === view));
-  if (catalogue) renderSeatCatalogue();
+  if (catalogue && catalogueWasHidden) renderSeatCatalogue();
 }
 
 function renderSeatCatalogue() {
@@ -45,8 +50,9 @@ function renderSeatCatalogue() {
     (!term || [row.name, ...row.aliases.map(alias=>alias.name)].some(name=>name.toLowerCase().includes(term))));
   $('seat-count').textContent = rows.length > 100 ? '显示前 100 个 / '+rows.length+' 个' : rows.length+' 个席位';
   $('seat-catalogue-rows').innerHTML = rows.length ? rows.slice(0,100).map(row =>
-    '<tr><td><button class="tname" type="button" data-seat-key="'+esc(row.key)+'">'+esc(row.name)+'</button></td><td>'+
-    esc(seatType(row.kind))+'</td><td>'+esc([...new Set(row.aliases.map(alias=>alias.name))].join('、') || '—')+
+    '<tr data-selected="'+(row.key===activeSeat)+'"><td><button class="tname" type="button" data-seat-key="'+esc(row.key)+
+    '" aria-pressed="'+(row.key===activeSeat)+'" aria-haspopup="dialog">'+esc(row.name)+'</button></td><td>'+
+    esc(seatType(row.kind))+'</td><td>'+(seatAliasBadges(row) || '—')+
     '</td><td class="num">'+value(row.count)+'</td><td>'+esc(row.last || '—')+'</td></tr>').join('')
     : '<tr><td colspan="5" class="empty">无符合条件的席位。</td></tr>';
 }
@@ -69,37 +75,46 @@ async function openSeatHistory(key) {
   const entry = seatCatalogue.rows.find(row => row.key === key);
   if (!entry) return;
   activeSeat = key;
-  const section = $('seat-history');
-  section.hidden = false;
+  const request = ++seatRequest;
+  const dialog = $('seat-history');
+  const section = $('seat-history-content');
+  $('seat-history-title').textContent = entry.name;
+  $('seat-history-tags').innerHTML = seatLabels(entry);
+  $('seat-catalogue-rows').querySelectorAll('button[data-seat-key]').forEach(button => {
+    const selected = button.dataset.seatKey === key;
+    button.setAttribute('aria-pressed', selected);
+    button.closest('tr').setAttribute('data-selected', selected);
+    if (selected) button.scrollIntoView({block:'nearest',behavior:'smooth'});
+  });
   section.innerHTML = '<div class="empty">正在读取席位披露…</div>';
+  if (!dialog.open) dialog.showModal();
   let records;
   try {
     if (served) {
-      const response = await fetch('/seat?' + new URLSearchParams({key}));
+      const response = await fetch('/seat?' + new URLSearchParams({key}), {signal:AbortSignal.timeout(8000)});
       if (!response.ok) throw new Error('席位记录暂缺');
-      records = (await response.json()).records;
+      records = (await response.json()).records || [];
     } else {
       records = offlineSeatHistory(key);
     }
   } catch {
     records = offlineSeatHistory(key);
   }
-  if (activeSeat !== key) return;
+  if (request !== seatRequest || !dialog.open) return;
   const evidence = entry.aliases.map(alias => '<li>' + esc(alias.name) +
     (alias.sourceDate ? ' · '+esc(alias.sourceDate) : '') + ' · <a href="'+esc(alias.url)+
     '" target="_blank" rel="noopener noreferrer">'+esc(alias.source)+'</a></li>').join('');
   const note = entry.kind === 'institution' ? '以下为同名匿名席位披露，逐条保留。' : '金额为榜单披露值。';
-  section.innerHTML = '<header><h3>'+esc(entry.name)+'</h3><div class="seat-tags">'+seatLabels(entry)+'</div></header>'+
-    (evidence ? '<ul class="seat-evidence">'+evidence+'</ul>' : '')+'<p class="panel-note">'+esc(note)+
+  section.innerHTML = (evidence ? '<ul class="seat-evidence">'+evidence+'</ul>' : '')+'<p class="panel-note">'+esc(note)+
     ' 最近 100 条 · 东方财富 / adata</p>'+
     (records.length ? '<div class="overflow"><table aria-label="席位披露记录"><thead><tr><th>交易日</th><th>股票</th><th>上榜原因</th><th>买入</th><th>卖出</th><th>净额</th></tr></thead><tbody>'+
       records.map(row => '<tr><td>'+esc(row.day)+'</td><td>'+esc(row.name)+' '+esc(row.code)+'</td><td class="seat-reason">'+
         esc(row.reason)+(row.multiday ? ' <span class="badge">多日累计</span>' : '')+'</td><td>'+money(row.buy)+'</td><td>'+
         money(row.sell)+'</td><td class="'+(row.net>0?'up':row.net<0?'down':'')+'">'+money(row.net)+'</td></tr>').join('')+
       '</tbody></table></div>' : '<div class="empty">本地归档暂未出现该席位。</div>');
-  section.scrollIntoView({block:'nearest'});
 }
 
+$('seat-history').addEventListener('close',()=>{seatRequest++;});
 $('seat-kind-filter').insertAdjacentHTML('beforeend', Object.entries(seatCatalogue.kinds).map(([kind,label])=>
   '<option value="'+esc(kind)+'">'+esc(label)+'</option>').join(''));
 $('seat-search').addEventListener('input', renderSeatCatalogue);
@@ -214,7 +229,7 @@ function drawReviewIndex() {
   const layout={background:{type:lib.ColorType.Solid,color:palette.card},textColor:palette.quiet};
   if (!researchChart.api) {
     researchChart.api=lib.createChart(container,{width:container.clientWidth,height:container.clientHeight,layout,
-      grid:{vertLines:{visible:false},horzLines:{color:palette.line}},rightPriceScale:{scaleMargins:{top:.1,bottom:.14}},
+      grid:{vertLines:{visible:false},horzLines:{color:palette.line}},rightPriceScale:{scaleMargins:{top:.19,bottom:.13},minimumWidth:68},
       timeScale:{timeVisible:false,secondsVisible:false,tickMarkFormatter:time=>typeof time==='number' ?
         new Date(time*1000).toLocaleTimeString('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'}) : null}});
     researchChart.series=researchChart.api.addLineSeries({color:palette.price,lineWidth:2,priceLineVisible:false});

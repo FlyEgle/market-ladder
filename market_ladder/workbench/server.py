@@ -3,6 +3,7 @@
 import datetime as dt
 import json
 import logging
+import os
 import sqlite3
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -16,22 +17,36 @@ import requests
 from market_ladder.catalyst.results import detail_candidate, report
 from market_ladder.catalyst.store import archived as catalyst_archive, state as catalyst_state
 from market_ladder.feeds.disclosures import SourceError, auction_quotes
-from market_ladder.catalyst import scheduler as catalyst_schedule
+from market_ladder.feeds.ifind import TOKEN_ENV
+from market_ladder.catalyst import manual as catalyst_manual, scheduler as catalyst_schedule
+from market_ladder.catalyst.personal import PersonalResearch
+from market_ladder.feeds.deepseek import DeepSeekError
+from market_ladder.catalyst.session import AFTER_CLOSE
 from market_ladder.core.db import connect_sqlite, open_database
+from market_ladder.core.keychain import deepseek_keychain
 
 from market_ladder.core.settings import read_excluded_codes, save_settings
 from market_ladder.paths import EXCLUDED_STOCKS, ROOT, WEB_DIR
-from market_ladder.workbench.details import merge_catalyst_detail, stock_detail_job
+from market_ladder.workbench.details import (
+    completed_archive, merge_catalyst_detail, stock_detail_job, stock_detail_response, watch_stock_snapshot,
+)
 from market_ladder.workbench.refresh import ArchiveRefresh
 from market_ladder.workbench.renderer import render_page
 from market_ladder.workbench.series import ChartCache, chart_archives, series
 from market_ladder.feeds.market import SHANGHAI, market_board
 from market_ladder.sprite.feishu import card, configuration, sending_enabled, signed, valid_webhook
-from market_ladder.watch.adjustments import adjust_watch_pool, read_pool
+from market_ladder.watch.adjustments import CATALYST_ROLE, MANUAL_ROLE, adjust_watch_pool, lookup_watch_stocks, read_pool, watch_prices
 from market_ladder.review.lhb import seat_history
-from market_ladder.review.details import CHART_ADJUSTMENT
+from market_ladder.review.details import DETAIL_FEEDS, archived_detail, archived_quote, chart_missing
 
 LOG = logging.getLogger("workbench")
+
+
+def ifind_connected(db, now, session_token=None):
+    if session_token or (os.environ.get(TOKEN_ENV) or "").strip():
+        return True
+    return db.execute("""SELECT 1 FROM catalyst_scan WHERE source='ifind' AND state='ok'
+        AND stamp>=? AND stamp<=? LIMIT 1""", (now.date().isoformat(), now.isoformat(timespec="seconds"))).fetchone() is not None
 
 
 def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False):
@@ -46,7 +61,9 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
     demand_gate = Lock()
     webhook_lock = Lock()
     last_test = 0
+    ifind_token = None
     stop_schedule = Event()
+    personal = PersonalResearch(db_path,lambda: read_excluded_codes(EXCLUDED_STOCKS), credentials=deepseek_keychain())
     root = ROOT
     refresh = ArchiveRefresh(db_path, stop_schedule, details_worker, automatic=auto_refresh)
 
@@ -56,6 +73,11 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
 
     def connect():
         return connect_sqlite(db_path)
+
+    def queue_stock_detail(symbol, day):
+        with demand_gate:
+            return demand_cache.fetch((symbol, day), time.monotonic(),
+                                       lambda *key: demand_worker.submit(stock_detail_job, root, db_path.resolve(), *key))
 
     class Handler(BaseHTTPRequestHandler):
         def allowed(self):
@@ -84,6 +106,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         return self.out(render_page(db, read_excluded_codes(EXCLUDED_STOCKS), service=True))
                 if route.path == "/state":
                     state = dict(view[0])
+                    state["mode"] = "live" if auto_refresh else "preview"
                     state.pop("_liveMinutes", None)
                     excluded = read_excluded_codes(EXCLUDED_STOCKS)
                     state["rows"] = [row for row in state.get("rows", []) if row["symbol"][2:] not in excluded]
@@ -112,11 +135,39 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         return self.out({"error": "交易日格式无效"}, status=400)
                     excluded = read_excluded_codes(EXCLUDED_STOCKS)
                     with closing(connect()) as db:
+                        upcoming, = db.execute("SELECT min(target_day) FROM observation_pool WHERE target_day>?",
+                                               (now.date().isoformat(),)).fetchone()
                         result = report(db, day.isoformat(), excluded)
-                        if not requested and result["dates"] and (not result["lock"] and not result["rows"]
-                                or now.time() >= dt.time(21, 30) and result["dates"][0] > day.isoformat()):
-                            result = report(db, result["dates"][0], excluded)
+                        latest = next(iter(result["dates"]), None)
+                        if not requested and latest:
+                            if latest > result["day"] and (now.time() >= AFTER_CLOSE or
+                                    catalyst_manual.trading_day(db, day.isoformat()) is False):
+                                preview = report(db, latest, excluded)
+                                if preview["draftReady"] or (preview.get("ifind") or {}).get("rows"):
+                                    result = preview
+                            elif latest <= result["day"] and not auto_catalyst and not result["lock"] and not result["rows"]:
+                                result = report(db, latest, excluded)
+                        result["upcomingDay"] = upcoming
+                        result["autoScan"] = auto_catalyst
+                        target = dt.date.fromisoformat(upcoming) if upcoming else None
+                        result["nextScan"] = catalyst_schedule.next_scan(now, target) if auto_catalyst else None
+                        result["scanAccess"] = catalyst_manual.availability(db, now)
+                        result["scanJob"] = catalyst_manual.status(db, db_path, now)
+                        result["ifindConnected"] = ifind_connected(db, now, ifind_token)
                     return self.out(result)
+                if route.path == "/catalyst-personal":
+                    key = parse_qs(route.query).get("job", [""])[0]
+                    with closing(connect()) as db:
+                        return self.out(personal.status(db,key))
+                if route.path == "/watch-lookup":
+                    params = parse_qs(route.query)
+                    day, term = params.get("day", [""])[0], params.get("q", [""])[0]
+                    try:
+                        day = dt.date.fromisoformat(day).isoformat()
+                    except ValueError:
+                        return self.out({"error": "交易日格式无效"}, status=400)
+                    with closing(connect()) as db:
+                        return self.out(lookup_watch_stocks(db, read_excluded_codes(EXCLUDED_STOCKS), day, term))
                 if route.path == "/series":
                     params = parse_qs(route.query)
                     symbol, day = params.get("symbol", [""])[0], params.get("day", [""])[0]
@@ -132,33 +183,51 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         return self.out(series(db, day, symbol, *archives, live_minute=partial))
                 if route.path == "/detail":
                     params = parse_qs(route.query)
-                    symbol, day = params.get("symbol", [""])[0], params.get("day", [""])[0]
+                    symbol, requested = params.get("symbol", [""])[0], params.get("day", [""])[0]
                     excluded = read_excluded_codes(EXCLUDED_STOCKS)
                     if not market_board(symbol) or symbol[2:] in excluded:
                         return self.out({"error": "无该股票详情"}, status=404)
                     try:
-                        day = dt.date.fromisoformat(day).isoformat()
+                        requested = dt.date.fromisoformat(requested)
                     except ValueError:
                         return self.out({"error": "交易日格式无效"}, status=400)
+                    context = params.get("context", [""])[0]
+                    now = dt.datetime.now(SHANGHAI)
+                    today = now.date().isoformat()
                     with closing(connect()) as db:
-                        row = db.execute("SELECT payload FROM detail WHERE day=? AND symbol=?", (day, symbol)).fetchone()
-                        candidate = detail_candidate(db, day, symbol) if params.get("context") == ["catalyst"] else None
-                    payload = json.loads(row[0]) if row else {}
-                    if candidate is None and not payload:
-                        return self.out(payload)
-                    fetched = {}
-                    wants_adjusted = payload.get("adjustment") != CHART_ADJUSTMENT
-                    wants_feeds = candidate is not None and (not payload.get("intraday") or payload.get("announcements") is None)
-                    if wants_adjusted or wants_feeds:
-                        with demand_gate:
-                            future = demand_cache.fetch((symbol, day), time.monotonic(),
-                                                        lambda *key: demand_worker.submit(stock_detail_job, root, *key))
-                        if future:
-                            try:
-                                fetched = future.result(timeout=2.5)
-                            except TimeoutError:
-                                pass
-                    return self.out(merge_catalyst_detail(payload, fetched, candidate))
+                        day, session = completed_archive(db, requested, now)
+                        payload = archived_detail(db, day, symbol)
+                        candidate = detail_candidate(db, requested.isoformat(), symbol) if context == "catalyst" else None
+                        if requested == now.date():
+                            pool = read_pool(db, excluded, target=today)
+                        elif context == "watch":
+                            pool = read_pool(db, excluded, source=day)
+                        else:
+                            pool = None
+                        watched = next((stock for stock in (pool or {}).get("stocks", ()) if stock["symbol"] == symbol), None)
+                        snapshot = watch_stock_snapshot(db, watched or {"symbol": symbol}, session, excluded)
+                    expects_close = archived_quote(session, symbol)
+                    wants_chart = chart_missing(payload, day if expects_close else None)
+                    wants_feeds = any(payload.get(key) is None or payload.get("sourceStatus", {}).get(key) == "unavailable"
+                                      for key in DETAIL_FEEDS)
+                    chart_pending = False
+                    if (wants_chart or wants_feeds) and (future := queue_stock_detail(symbol, day)):
+                        try:
+                            fetched = future.result(timeout=2.2)
+                        except TimeoutError:
+                            fetched = {}
+                        with closing(connect()) as db:
+                            payload = archived_detail(db, day, symbol) or payload
+                        payload = merge_catalyst_detail(payload, fetched)
+                        chart_pending = wants_chart and not future.done()
+                    watching = bool(watched and requested == now.date() and dt.time(9, 30) <= now.time() < dt.time(15))
+                    frame = view[0]
+                    partial = frame.get("_liveMinutes", {}).get(symbol) if frame.get("day") == today else None
+                    with closing(connect()) as db:
+                        result = stock_detail_response(db, symbol, day, merge_catalyst_detail(payload, {}, candidate),
+                            snapshot, requested=requested.isoformat(), now=now, watching=watching, partial=partial)
+                        result["chartPending"] = chart_pending
+                        return self.out(result)
                 if route.path == "/seat":
                     key = parse_qs(route.query).get("key", [""])[0]
                     with closing(connect()) as db:
@@ -169,13 +238,14 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                 self.out({"error": "本地数据暂不可用"}, status=503)
 
         def do_POST(self):
-            nonlocal last_test
+            nonlocal last_test, ifind_token
             if (not self.allowed() or self.headers.get("Origin") != "http://" + self.headers.get("Host", "")
                     or self.headers.get_content_type() != "application/json"):
                 return self.out({"error": "只接受工作台内操作"}, status=403)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                if not 0 < length <= 4096:
+                maximum = 20_000 if self.path == "/catalyst-personal" else 4096
+                if not 0 < length <= maximum:
                     raise ValueError
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
@@ -183,6 +253,32 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                 if self.path == "/refresh":
                     payload, status = refresh.start()
                     return self.out(payload, status=status)
+                if self.path == "/catalyst-scan":
+                    try:
+                        with closing(connect()) as db:
+                            payload, status = catalyst_manual.start(db, db_path, dt.datetime.now(SHANGHAI), ifind_token=ifind_token)
+                    except sqlite3.Error:
+                        return self.out({"error": "扫描状态暂不可用，请稍后重试"}, status=503)
+                    return self.out(payload, status=status)
+                if self.path == "/deepseek-connect":
+                    return self.out(personal.connect(body.get("token"), remember=body.get("remember", False)))
+                if self.path == "/deepseek-forget":
+                    return self.out(personal.forget())
+                if self.path == "/catalyst-personal":
+                    return self.out(personal.start(body.get("text")),status=202)
+                if self.path == "/catalyst-personal-confirm":
+                    with closing(connect()) as db:
+                        return self.out(personal.confirm(db,body.get("id"),body.get("selected"),intent=body.get("intent")))
+                if self.path == "/catalyst-personal-action":
+                    with closing(connect()) as db:
+                        return self.out(personal.action(db,body.get("id"),body.get("entry"),body.get("action")))
+                if self.path == "/ifind-session":
+                    token = body.get("token")
+                    if (not isinstance(token, str) or not 20 <= len(token) <= 3000 or
+                            not token.isascii() or not token.isprintable() or any(char.isspace() for char in token)):
+                        return self.out({"error": "请填写 iFinD 官方 MCP 密钥"}, status=400)
+                    ifind_token = token
+                    return self.out({"configured": True})
                 if self.path == "/watch-adjustment":
                     target, code, action = (body.get(key) for key in ("day", "code", "action"))
                     if not all(isinstance(value, str) for value in (target, code, action)):
@@ -191,7 +287,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         target = dt.date.fromisoformat(target).isoformat()
                         code = code.strip()
                         excluded = read_excluded_codes(EXCLUDED_STOCKS)
-                        live_quote = None
+                        live_quote, role, reason, source_day = None, MANUAL_ROLE, "", None
                         with closing(connect()) as db:
                             if body.get("source") == "catalyst":
                                 if action != "add" or target != dt.datetime.now(SHANGHAI).date().isoformat():
@@ -203,17 +299,30 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                                         or (candidate.get("auction") or {}).get("status") == "risk"):
                                     raise ValueError("该股不在当日已锁定的可加入名单")
                                 current = read_pool(db, excluded, target=target)
-                                if not current:
-                                    raise ValueError("该日暂无观察池")
-                                if any(stock["symbol"] == symbol for stock in current["stocks"]):
-                                    return self.out(current)
-                                source = catalyst_archive(db, current["sourceDate"])
-                                if symbol not in source.get("observationQuotes", {}):
+                                if current:
+                                    source_day = current["sourceDate"]
+                                else:
+                                    source_day, = db.execute("SELECT max(day) FROM session WHERE day<?",(target,)).fetchone()
+                                if not source_day:
+                                    raise ValueError("暂无可用的已完成交易日行情")
+                                role = CATALYST_ROLE
+                                event = next(iter(candidate.get("events",())),{})
+                                reason = str((event.get("proof") or {}).get("note") or event.get("title") or "当日盘前催化")[:200]
+                                source = catalyst_archive(db, source_day)
+                                quote = (source.get("observationQuotes") or {}).get(symbol) or (source.get("marketQuotes") or {}).get(symbol,{})
+                                if not any(stock["symbol"] == symbol for stock in (current or {}).get("stocks",())) and not watch_prices(source,symbol,quote):
                                     try:
                                         live_quote = auction_quotes([symbol]).get(symbol)
                                     except SourceError:
                                         raise ValueError("当日实时行情暂缺，请稍后再试") from None
-                            pool = adjust_watch_pool(db, excluded, target, code, action, live_quote=live_quote)
+                            pool = adjust_watch_pool(db, excluded, target, code, action, live_quote=live_quote, role=role, reason=reason, source_day=source_day)
+                            if action == "add":
+                                source_day = pool["sourceDate"]
+                                added = next((row for row in pool["stocks"] if row["code"] == code), None)
+                                if added and added.get("primaryRole") == MANUAL_ROLE:
+                                    details = archived_detail(db, source_day, added["symbol"])
+                                    if chart_missing(details, source_day) or any(details.get(key) is None for key in DETAIL_FEEDS):
+                                        queue_stock_detail(added["symbol"], source_day)
                     except ValueError as error:
                         return self.out({"error": str(error)}, status=400)
                     except sqlite3.Error:
@@ -255,6 +364,10 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         return self.out({"error": "飞书未确认测试卡片，请核对机器人与签名设置"}, status=502)
                     return self.out({"sent": True})
                 return self.out({"error": "未知操作"}, status=404)
+            except DeepSeekError as error:
+                self.out({"error":str(error)},status=error.status)
+            except sqlite3.Error:
+                self.out({"error":"本地记录暂不可用，请稍后再试"},status=503)
             except (ValueError, TypeError, OSError, requests.RequestException):
                 self.out({"error": "保存或发送失败，请检查本地设置和网络"}, status=400)
 
@@ -271,7 +384,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
         Thread(target=refresh.schedule, name="close-schedule", daemon=True).start()
     if auto_catalyst:
         server.catalyst_scheduler = Thread(target=catalyst_schedule.serve, name="catalyst-schedule",
-                                           args=(db_path, stop_schedule, lambda: read_excluded_codes(EXCLUDED_STOCKS)),
+                                           args=(db_path, stop_schedule, lambda: read_excluded_codes(EXCLUDED_STOCKS), lambda: ifind_token),
                                            daemon=True)
         server.catalyst_scheduler.start()
     return server

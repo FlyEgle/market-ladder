@@ -154,7 +154,8 @@ function detail(symbol, feed, session = selected(), initialPeriod = 'intraday') 
   if (archived || watched || listed) openStockDetail({...listed, ...watched, ...archived,
     code:symbol.slice(2), lhb:listed?.lhb || archived?.lhb || watched?.lhb,
     groups: [...new Set([...(archived?.groups || []), ...(watched?.tags || []).map(tag => tag.sector)])]},
-    session.details?.[symbol] || {}, session.date, feed, initialPeriod);
+    session.details?.[symbol] || {}, watched && typeof wb!=='undefined' && wb.page==='watch' ?
+      session.observation.targetDate || session.date : session.date, feed, initialPeriod, watched ? "watch" : "");
   return Boolean(archived || watched || listed);
 }
 

@@ -25,8 +25,7 @@ from market_ladder.core.models import Snapshot
 from market_ladder.sprite.resonance import IndexQuote, IndexTape, RESONANCE, SectorTape, classify_auction
 from market_ladder.feeds.market import SHANGHAI, api_rows, bao_connection
 from market_ladder.sprite.feishu import configuration, sending_enabled
-from market_ladder.watch.selector import WATCH_POOL_LIMIT
-from market_ladder.watch.adjustments import read_pool
+from market_ladder.watch.adjustments import WATCH_POOL_LIMIT, read_pool
 from market_ladder.sprite.alerts import AlertWorker, auction_card
 from market_ladder.feeds.live import QuotesFeed, restore_primary
 from market_ladder.sprite.engine import Tape
@@ -45,14 +44,17 @@ from market_ladder.sprite.store import (
 )
 
 LOG = logging.getLogger("sprite")
+POOL_CHECK_SECONDS = 6
 
 
 def load_pool(db, day):
     pool = read_pool(db, read_excluded_codes(EXCLUDED_STOCKS), target=day.isoformat())
     if not pool or not pool["stocks"]:
         raise RuntimeError(f"{day} 没有可监控的观察池")
-    if len(pool["stocks"]) > WATCH_POOL_LIMIT or len({row["symbol"] for row in pool["stocks"]}) != len(pool["stocks"]):
-        raise RuntimeError(f"观察池证券代码重复或超过 {WATCH_POOL_LIMIT} 只")
+    if len(pool["stocks"]) > WATCH_POOL_LIMIT:
+        raise RuntimeError(f"观察池超过 {WATCH_POOL_LIMIT} 只监控上限，请先移出旧票")
+    if len({row["symbol"] for row in pool["stocks"]}) != len(pool["stocks"]):
+        raise RuntimeError("观察池证券代码重复")
     return pool
 
 
@@ -99,16 +101,43 @@ def display_rows(stocks, latest, ref, coverage, tape=None):
         rolling, multiple = tape.rolling(p) if tape and p else (None, None)
         anchor = p.reference if p and p.reference else stock["close"]
         rows.append({"code": stock["code"], "name": stock["name"], "symbol": symbol, "tags": stock["tags"],
-                     "history": coverage.get(symbol, 0), "ready": bool(ref.get(symbol, ({}, {}))[0]),
+                     "history": coverage.get(symbol, {}).get("fullDays", 0),
+                     "baselineSource": coverage.get(symbol, {}).get("source"), "ready": bool(ref.get(symbol, ({}, {}))[0]),
                      "reference": anchor, "rolling": rolling, "multiple": multiple,
                      "speed": tape.speed(p,30) if tape and p else None, "role":stock.get("primaryRole"),
                      "advance":stock.get("advance"), "swapSurvivor":stock.get("swapSurvivor"), "pinned":stock.get("pinned"),
-                     "lhb":stock.get("lhb"),
+                     "lhb":stock.get("lhb"), "catalystReason":stock.get("catalystReason"),
                      "quote": ({"time": p.sample_time, "marketTime": p.timestamp, "price": p.price,
                                 "vwap": p.vwap, "amount": p.amount,
                                 "upper": p.upper, "source": p.source, "change": (p.price / anchor - 1) * 100}
                                if p else None)})
     return rows
+
+
+def replace_subscriptions(stocks, latest, pool, feed, tape, sector_tape, worker):
+    updated = {row["symbol"]: row for row in pool["stocks"]}
+    added = updated.keys() - stocks.keys()
+    for symbol in stocks.keys() - updated.keys():
+        latest.pop(symbol, None)
+        tape.builder.pop(symbol, None)
+        tape.ticks.pop(symbol, None)
+        tape.minutes.pop(symbol, None)
+        tape.touched.discard(symbol)
+        tape.opened.discard(symbol)
+    stocks.clear()
+    stocks.update(updated)
+    feed.replace_stocks(pool["stocks"])
+    tape.stocks = updated
+    sector_tape.groups = {group["key"]: group for group in pool["sectors"] if group["kind"] == "concept"}
+    for key, hits in tuple(sector_tape.hits.items()):
+        if key not in sector_tape.groups:
+            del sector_tape.hits[key]
+            continue
+        group = sector_tape.groups[key]
+        sector_tape.hits[key] = {symbol: event for symbol, event in hits.items() if symbol in group["codes"]}
+    # Pending cards may still need names from the previous membership.
+    worker.stocks = {**worker.stocks, **updated}
+    return added
 
 
 def run(db, args, pool, *, view):
@@ -155,9 +184,9 @@ def run(db, args, pool, *, view):
     probe_delay = 30
     afternoon_probe = False
     revision = pool_revision(pool)
-    def prepare_history():
+    def prepare_history(symbols):
         try:
-            warm_references(args, stocks, reference_updates, stop_setup)
+            warm_references(args, symbols, reference_updates, stop_setup)
         except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
             LOG.warning("分钟基准预热暂不可用：%s", type(error).__name__)
 
@@ -179,7 +208,8 @@ def run(db, args, pool, *, view):
     latest = {}
     max_wait = time.monotonic() + args.seconds if args.seconds else float("inf")
     next_log = 0
-    next_pool_check = time.monotonic() + 15
+    next_pool_check = time.monotonic() + POOL_CHECK_SECONDS
+    pending_history = set(stocks)
     stats = {"polls": 0, "ticks": 0, "maxCoverage": 0, "fullPolls": 0, "emptyPolls": 0, "sources": {}}
     status = {"day": day, "poolSource": pool["sourceDate"], "issues": pool["issues"], "sectors": pool["sectors"]}
     worker = AlertWorker(args.db, day, pool["stocks"], channel=channel)
@@ -191,10 +221,17 @@ def run(db, args, pool, *, view):
                     current_pool = load_pool(db, args.day)
                 except RuntimeError:
                     current_pool = None
-                if pool_revision(current_pool) != revision:
-                    LOG.info("检测到观察池更新，重新订阅")
-                    return False
-                next_pool_check = started + 15
+                new_revision = pool_revision(current_pool)
+                if new_revision != revision:
+                    if current_pool is None:
+                        return False
+                    pool, revision = current_pool, new_revision
+                    LOG.info("检测到观察池更新，热更新 %s 只订阅", len(pool["stocks"]))
+                    pending_history.update(replace_subscriptions(stocks, latest, pool, feed, tape, sector_tape, worker))
+                    pending_history.intersection_update(stocks)
+                    auction_samples = {symbol: row for symbol, row in auction_samples.items() if symbol in stocks}
+                    status.update(poolSource=pool["sourceDate"], issues=pool["issues"], sectors=pool["sectors"])
+                next_pool_check = started + POOL_CHECK_SECONDS
             while not reference_updates.empty():
                 new_ref, new_coverage = reference_updates.get_nowait()
                 ref, coverage = {**ref, **new_ref}, {**coverage, **new_coverage}
@@ -230,8 +267,10 @@ def run(db, args, pool, *, view):
                     and (before_afternoon or history_task is None or not history_task.is_alive())):
                 probe = Thread(target=probe_primary, daemon=True, name="通达信测速")
                 probe.start()
-            if history_task is None and can_warm:
-                history_task = Thread(target=prepare_history, daemon=True, name="分钟基准预热")
+            if pending_history and can_warm and (history_task is None or not history_task.is_alive()):
+                history_task = Thread(target=prepare_history, args=(tuple(sorted(pending_history)),),
+                                      daemon=True, name="分钟基准预热")
+                pending_history.clear()
                 history_task.start()
             if auction is None and dt.time(9,25,10)<=wall<dt.time(9,30):
                 captured = classify_auction(pool["stocks"],feed.auction(),args.day.strftime("%Y%m%d"))

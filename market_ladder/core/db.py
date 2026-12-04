@@ -38,11 +38,14 @@ _SCHEMA = """
 
 
         CREATE TABLE IF NOT EXISTS sprite_sessions (day TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS sprite_warm_attempt (
+            day TEXT NOT NULL, symbol TEXT NOT NULL, PRIMARY KEY(day,symbol));
         CREATE TABLE IF NOT EXISTS sprite_bars (
             day TEXT NOT NULL, symbol TEXT NOT NULL, width INTEGER NOT NULL, slot INTEGER NOT NULL,
             opened REAL NOT NULL, high REAL NOT NULL, low REAL NOT NULL, closed REAL NOT NULL,
             amount REAL NOT NULL, shares REAL, source TEXT NOT NULL, quality INTEGER NOT NULL,
             PRIMARY KEY(day,symbol,width,slot));
+        CREATE INDEX IF NOT EXISTS sprite_bars_by_symbol ON sprite_bars(symbol,width,day,slot);
         CREATE TABLE IF NOT EXISTS sprite_ticks (
             day TEXT NOT NULL, symbol TEXT NOT NULL, stamp REAL NOT NULL, source TEXT NOT NULL,
             price REAL NOT NULL, amount REAL NOT NULL, shares REAL NOT NULL, upper REAL NOT NULL,
@@ -78,6 +81,10 @@ _SCHEMA = """
             trade_day TEXT NOT NULL, symbol TEXT NOT NULL, payload TEXT NOT NULL,
             PRIMARY KEY(trade_day,symbol));
 
+
+        CREATE TABLE IF NOT EXISTS catalyst_personal (
+            id TEXT PRIMARY KEY, target_day TEXT, approved_at TEXT NOT NULL, payload TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS catalyst_personal_target ON catalyst_personal(target_day,approved_at);
 
         CREATE TABLE IF NOT EXISTS delivery (recipient TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(recipient,item));
 """

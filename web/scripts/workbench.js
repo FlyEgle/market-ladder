@@ -14,16 +14,41 @@ applyTheme(wb.theme);
 $('theme-switch').addEventListener('click', () => { applyTheme(wb.theme === 'dark' ? 'light' : 'dark'); if (wb.page === 'review') renderResearch(selected()); });
 const refreshClock=new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',hour12:false});
 
+function paintRefreshButton(state) {
+  const button=$('workbench-refresh');
+  button.hidden=!['review','lhb','watch'].includes(wb.page);
+  const panel=$('refresh-status');
+  panel.hidden=button.hidden || !panel.dataset.state;
+  button.disabled=['running','busy'].includes(state);
+  button.textContent=button.disabled ? '归档更新中…' : served ? '刷新收盘归档' : '重载归档页面';
+  button.title='';
+}
+
+function spriteLive(state) {
+  return state?.mode ? state.mode === 'live' :
+    Boolean(state?.updated && state.phase !== '已结束监控');
+}
+
+function paintWorkbenchMode(state) {
+  const badge=$('workbench-mode');
+  badge.hidden=wb.page !== 'sprite';
+  if (badge.hidden) return;
+  const live=spriteLive(state);
+  const label=live ? (state.phase === '监控中' ? '实盘监控中' : '实盘模式') :
+    served && !state ? '正在确认服务模式…' : '离线预览模式';
+  if (badge.textContent!==label) badge.textContent=label;
+  badge.setAttribute('data-mode',live?'live':'preview');
+  badge.title=state?.phase || '';
+}
+
 function paintRefresh(status) {
   const labels={running:'正在刷新',busy:'后台正在归档',waiting:'归档状态已更新',deferred:'等待收盘数据',done:'刷新完成',provisional:'收盘初版',warning:'归档已更新',error:'刷新未完成',skipped:'本次未更新'};
-  const panel=$('refresh-status'), button=$('workbench-refresh');
+  const panel=$('refresh-status');
   if (!labels[status.state]) return;
-  panel.hidden=false;
   panel.dataset.state=status.state;
-  button.disabled=['running','busy'].includes(status.state);
+  paintRefreshButton(status.state);
   const retry=status.nextRetry && Date.parse(status.nextRetry);
   const text={
-    'workbench-refresh':button.disabled ? '刷新中…' : '刷新',
     'refresh-label':labels[status.state],
     'refresh-message':[status.day, status.message || status.error].filter(Boolean).join(' · '),
     'refresh-retry':retry ? (retry>Date.now() ? '预计 '+refreshClock.format(retry)+(status.nextStep==='lhb'?' 龙虎榜补抓':status.nextStep==='verify'?' 自动复核':' 自动重试') : '即将自动重试') : ''
@@ -74,6 +99,7 @@ async function checkRefreshStatus() {
 }
 
 $('workbench-refresh').addEventListener('click', async () => {
+  if (!['review','lhb','watch'].includes(wb.page)) return;
   if (!served) { location.reload(); return; }
   clearTimeout(refreshView.timer);
   const version=++refreshView.version;
@@ -96,8 +122,8 @@ $('workbench-refresh').addEventListener('click', async () => {
   }
 });
 
-async function workbenchRequest(route, data) {
-  const signal=AbortSignal.timeout(9000);
+async function workbenchRequest(route, data, timeout=9000) {
+  const signal=AbortSignal.timeout(timeout);
   const response = await fetch(route, data === undefined ? {cache:'no-store',signal} :
     {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal});
   const result = await response.json();
@@ -144,6 +170,8 @@ if (served) {
 
 function openWorkbenchPage(page) {
   wb.page = page;
+  paintRefreshButton(refreshView.state);
+  paintWorkbenchMode(wb.sprite);
   if (!served) return;
   clearTimeout(wb.timer);
   if (page === 'settings') {
@@ -152,7 +180,11 @@ function openWorkbenchPage(page) {
     });
   }
   if (page === 'sprite') pollTape();
-  if (page === 'catalyst') loadCatalyst();
+  if (page === 'catalyst') {
+    $('personal-research').hidden = false;
+    if (!personalView.busy) loadPersonal();
+    loadCatalyst();
+  }
 }
 
 const tapeClock = new Intl.DateTimeFormat('zh-CN',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit',second:'2-digit',hour12:false});
@@ -235,7 +267,7 @@ async function pollTape() {
   try {
     wb.sprite = await workbenchRequest('/state');
     if (wb.page === 'sprite') {
-      playTapeEvents(wb.sprite);
+      if (spriteLive(wb.sprite)) playTapeEvents(wb.sprite);
       paintTapeLists();
       await refreshTapeChart();
     }
@@ -253,20 +285,61 @@ function guessSelection(rows) {
   wb.cursor = null;
 }
 
+const specialTapeRoles = new Set(['盘前催化','DS研判']);
+
+function uniqueTapeRows(rows) {
+  const bySymbol=new Map();
+  for (const row of rows) {
+    const previous=bySymbol.get(row.symbol);
+    if (!previous) {
+      bySymbol.set(row.symbol,row);
+      continue;
+    }
+    const role = [previous.role,row.role].find(name=>specialTapeRoles.has(name)) || previous.role || row.role;
+    const catalystReason = previous.catalystReason || row.catalystReason;
+    const quote = (row.quote?.time ?? 0) > (previous.quote?.time ?? 0) ? row.quote : previous.quote || row.quote;
+    bySymbol.set(row.symbol,{...previous,role,catalystReason,quote,pinned:previous.pinned||row.pinned});
+  }
+  return [...bySymbol.values()];
+}
+
+function orderTapeRows(rows, events, mode, now) {
+  const active = new Map();
+  for (const event of events) {
+    if (event.time > now || event.time < now-180) continue;
+    for (const symbol of [event.symbol,...(event.members || [])])
+      active.set(symbol, Math.max(active.get(symbol) || 0,event.time));
+  }
+  const diff = (a,b) => (b ?? -Infinity) - (a ?? -Infinity);
+  return [...rows].sort((a,b) => Number(Boolean(b.pinned))-Number(Boolean(a.pinned)) ||
+    Number(specialTapeRoles.has(b.role))-Number(specialTapeRoles.has(a.role)) ||
+    (mode==='multiple' ? diff(a.multiple,b.multiple) : (active.get(b.symbol)||0)-(active.get(a.symbol)||0)) ||
+    diff(a.quote?.change,b.quote?.change) || a.code.localeCompare(b.code));
+}
+
 function paintTapeLists() {
   const data = wb.sprite;
-  const rows = data.rows || [], sectors = data.sectors || [], events = data.events || [];
+  const live = spriteLive(data), now=Date.now()/1000;
+  const sectors = data.sectors || [], events = data.events || [];
+  const sorter=$('sprite-sort');
+  sorter.options[0].textContent=live ? '按异动 / 涨幅' : '按归档涨幅';
+  sorter.options[1].disabled=!live;
+  if (!live && sorter.value==='multiple') sorter.value='gain';
+  const rows = orderTapeRows(uniqueTapeRows(data.rows || []),live ? events : [],sorter.value,now);
   const options = new Map(rows.map(row => [row.symbol,row]));
+  paintWorkbenchMode(data);
+  $('sprite-pool-count').textContent=rows.length ? rows.length+' 只' : '';
   guessSelection(rows);
   $('sprite-date').textContent = [data.day && '盯盘日 ' + data.day, data.poolSource && '选股日 ' + data.poolSource].filter(Boolean).join(' · ');
-  $('sprite-health').textContent = [data.phase, rows.length ? '有效报价 ' + (data.fresh ?? 0) + '/' + rows.length : '',
+  $('sprite-health').textContent = live ? [data.phase, rows.length ? '有效报价 ' + (data.fresh ?? 0) + '/' + rows.length : '',
     data.priority || '', rows.length ? '可用基准 ' + rows.filter(row=>row.ready).length + '/' + rows.length : '',
-    data.latency == null ? '' : data.latency + ' ms'].filter(Boolean).join(' · ');
+    data.latency == null ? '' : data.latency + ' ms'].filter(Boolean).join(' · ') :
+    (rows.length ? '已载入 '+rows.length+' 只观察股' : '暂无本日观察池');
   const index = data.index || {};
   const staleIndex = index.time && Date.now()/1000 - index.time > 12;
   $('sprite-index').textContent = index.price ? '深成指 ' + price(index.price) + ' ' + tapePercent(index.change) +
-    (staleIndex ? ' · 行情已停更' : ' · 60秒 ' + tapePercent(index.speed) + ' · 3分钟 ' + tapePercent(index.speed3m) +
-      (index.resonant ? ' · 放量上冲' : '')) : '等待深成指行情';
+    (!live ? ' · 归档' : staleIndex ? ' · 行情已停更' : ' · 60秒 ' + tapePercent(index.speed) + ' · 3分钟 ' + tapePercent(index.speed3m) +
+      (index.resonant ? ' · 放量上冲' : '')) : live ? '等待深成指行情' : '';
   const delivery=data.delivery||{};
   const waiting=(delivery.pending||0)+(delivery.sending||0);
   const trouble=['unconfirmed','rejected','retry_exhausted','destination_changed','expired','rate_limited','oversize']
@@ -275,36 +348,42 @@ function paintTapeLists() {
   renderAuction(data.auction);
   $('sprite-issues').hidden = !data.issues?.length;
   patchTapeMarkup($('sprite-issues').querySelector('ul'),(data.issues || []).map(issue => '<li>' + esc(issue) + '</li>').join(''));
-  const score = row => $('sprite-sort').value === 'multiple' ? row.multiple : row.quote?.change;
-  const compare = (a,b) => Number(Boolean(b.pinned))-Number(Boolean(a.pinned)) ||
-    (score(b) ?? -Infinity) - (score(a) ?? -Infinity) || a.code.localeCompare(b.code);
   const renderRow = row => {
-    const q = row.quote, stale = q && (Date.now()/1000 - q.time > 9);
-    const label = q ? (q.price >= q.vwap ? 'VWAP 上方' : 'VWAP 下方') + (stale ? ' · 旧报价' : '') : '等待行情';
+    const q = row.quote, stale = live && q && (now - q.time > 9);
+    const label = live ? (q ? (q.price >= q.vwap ? 'VWAP 上方' : 'VWAP 下方') + (stale ? ' · 旧报价' : '') : '等待行情') : '';
+    const meta=[row.code,label,row.swapSurvivor ? row.advance : ''].filter(Boolean).join(' · ');
+    const role=row.role ? '<span class="watch-tag">'+esc(row.role)+'</span>' : '';
+    const reason=row.catalystReason ? '<small class="tape-reason">'+esc(row.catalystReason)+'</small>' : '';
     return '<button class="tape-stock" data-live-key="' + esc(row.symbol) + '" data-tape-stock="' + esc(row.symbol) + '" aria-pressed="' + (row.symbol === wb.symbol) + '">' +
-      '<b>' + esc(row.name) + '</b><strong class="' + (q?.change >= 0 ? 'up' : 'down') + '">' + tapePercent(q?.change) + '</strong>' +
-      '<small>' + esc(row.code + ' · ' + label + (row.swapSurvivor ? ' · ' + row.advance : '')) + '</small><small>' + tapeMultiple(row.multiple) + '</small>' +
+      '<b>' + esc(row.name) + '</b><strong class="' + (q?.change > 0 ? 'up' : q?.change < 0 ? 'down' : '') + '">' + tapePercent(q?.change) + '</strong>' +
+      '<small class="tape-stock-meta">'+ esc(meta) + ' '+role+'</small>' + (live ? '<small>' + tapeMultiple(row.multiple) + '</small>' +
       '<span class="tape-progress" data-tone="'+(q?.change>0?'up':q?.change<0?'down':'neutral')+'" aria-hidden="true"><i style="width:' +
       Math.min(100, Math.max(0,(row.multiple ?? 0) * 40)) + '%"></i></span>' +
       '<small class="tape-amount">' + (row.rolling == null ? '60 秒积累中' : '60 秒 ' + money(row.rolling)) +
-      ' · 30秒 ' + tapePercent(row.speed) + (row.ready ? '' : ' · 基准待补') + '</small></button>';
+      ' · 30秒 ' + tapePercent(row.speed) + (row.ready ? (row.baselineSource==='5分钟折算基准'?' · 5分钟折算基准':'') : ' · 基准待补') + '</small>' : '')+reason+'</button>';
   };
-  const stockContainer = $('sprite-stocks');
-  const universe = new Set(sectors.flatMap(group => group.codes));
-  const renderGroup = (key, name, members) => members.length ? '<section class="tape-group" data-live-key="'+esc(key)+'"><h3>' + esc(name) + '</h3>' +
-    members.sort(compare).map(renderRow).join('') + '</section>' : '';
-  patchTapeMarkup(stockContainer, rows.length ? sectors.map(group => renderGroup(group.key,group.kind === 'industry' ? cleanIndustry(group.name) : group.name,
-    group.codes.map(code=>options.get(code)).filter(Boolean))).join('') +
-    renderGroup('unassigned','其他入池股', rows.filter(row=>!universe.has(row.symbol))) : '<div class="empty">等待当天观察池。</div>');
+  const grouped=$('sprite-pool-view').value === 'sectors';
+  let markup='<div class="empty">等待当天观察池。</div>';
+  if (rows.length && !grouped) markup=rows.map(renderRow).join('');
+  if (rows.length && grouped) {
+    const order=new Map(rows.map(({symbol},i)=>[symbol,i]));
+    const universe = new Set(sectors.flatMap(group => group.codes));
+    const renderGroup = (key, name, members) => members.length ? '<section class="tape-group" data-live-key="'+esc(key)+'"><h3>' + esc(name) + '</h3>' +
+      members.sort((a,b)=>order.get(a.symbol)-order.get(b.symbol)).map(renderRow).join('') + '</section>' : '';
+    markup=sectors.map(group => renderGroup(group.key,group.kind === 'industry' ? cleanIndustry(group.name) : group.name,
+      [...new Set(group.codes)].map(code=>options.get(code)).filter(Boolean))).join('') +
+      renderGroup('unassigned','其他入池股', rows.filter(row=>!universe.has(row.symbol)));
+  }
+  patchTapeMarkup($('sprite-stocks'),markup);
   patchTapeMarkup($('sprite-events'),events.length ? [...events].sort((a,b)=>b.time-a.time).map(event => {
     const resonance = event.kind === '板块集体异动';
     return '<button class="tape-event' + (resonance ? ' resonance' : '') + '" data-live-key="'+esc(tapeEventKey(event))+
       '" data-tape-stock="' + esc(event.symbol) + '">' +
-      '<strong>' + esc(event.stage || event.kind) + '</strong><time>' + tapeClock.format(event.time*1000) + '</time>' +
+      '<strong>' + esc(resonance ? event.kind : event.stage || event.kind) + '</strong><time>' + tapeClock.format(event.time*1000) + '</time>' +
       '<span>' + (resonance ? esc(event.sectorName) + ' · ' + event.members.length + ' 只三分钟内同步异动' :
         esc(event.name) + ' · ' + tapePercent(event.gain) + ' · ' + tapeMultiple(event.multiple) + ' · ' + money(event.amount)) +
       (event.indexResonance ? ' · 🔥深成指共振' : '') + '</span></button>';
-  }).join('') : '<div class="empty">暂无异动' + (rows.length && rows.every(row=>!row.ready) ? ' · 半路点火基准待补' : '') + '</div>');
+  }).join('') : '<div class="empty">暂无异动' + (live && rows.length && rows.every(row=>!row.ready) ? ' · 半路点火基准待补' : '') + '</div>');
 }
 
 function renderAuction(auction) {

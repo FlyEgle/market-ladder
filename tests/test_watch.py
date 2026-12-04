@@ -62,22 +62,26 @@ class ObservationPoolTests(unittest.TestCase):
                 self.assertEqual(json.loads(db.execute("SELECT payload FROM observation_pool").fetchone()[0]),baseline)
 
 
-    def test_manual_extension_preserves_40_automatic_names_and_loads_46_for_monitor(self):
+    def test_manual_extension_loads_52_and_requires_removal_for_the_next_stock(self):
         with TemporaryDirectory() as folder, closing(open_database(Path(folder)/"market.sqlite3")) as db:
             base = [{"symbol":f"sh{600000+i}","code":str(600000+i),"tags":[]} for i in range(40)]
             quotes = {f"sh{600000+i}":{"name":f"测试{i}","close":"10.50","previous":"10","upper":"11",
-                                         "turnover":"3","amount":"200000000"} for i in range(40,47)}
+                                         "turnover":"3","amount":"200000000"} for i in range(40,105)}
             with db:
                 db.execute("INSERT INTO session VALUES(?,?)",(STAMP,json.dumps({"observationQuotes":quotes})))
                 db.execute("INSERT INTO observation_pool VALUES(?,?,?)",(STAMP,NEXT,json.dumps(
                            {"stocks":base,"sectors":[],"issues":[]})))
-            for i in range(40,46):
+            for i in range(40,52):
                 adjustments.adjust_watch_pool(db,set(),NEXT,str(600000+i),"add")
-            with self.assertRaisesRegex(ValueError,"已满 46 只"):
-                adjustments.adjust_watch_pool(db,set(),NEXT,"600046","add")
+            with self.assertRaisesRegex(ValueError,"12 个扩展席位已满"):
+                adjustments.adjust_watch_pool(db,set(),NEXT,"600052","add")
             with patch.object(sprite,"read_excluded_codes",return_value=set()):
                 live = sprite.load_pool(db,dt.date.fromisoformat(NEXT))
-            self.assertEqual(len(live["stocks"]),46)
+            self.assertEqual(len(live["stocks"]),52)
+            self.assertEqual({row["code"] for row in live["stocks"]},{str(600000+i) for i in range(52)})
+            adjustments.adjust_watch_pool(db,set(),NEXT,"600041","remove")
+            pool=adjustments.adjust_watch_pool(db,set(),NEXT,"600052","add")
+            self.assertIn("600052",{row["code"] for row in pool["stocks"]})
             self.assertEqual(adjustments.read_pool(db,set(),target=NEXT,adjusted=False)["stocks"],base)
 
 
@@ -96,6 +100,25 @@ class ObservationPoolTests(unittest.TestCase):
             result=adjustments.adjust_watch_pool(db,set(),day,"600001","add",live_quote=current)
             self.assertEqual(result["stocks"][0]["primaryRole"],"手动自选")
 
+
+    def test_manual_lookup_matches_stock_names_and_codes_in_the_selected_archive(self):
+        with closing(open_database(Path(":memory:"))) as db, db:
+            quote = {"close":"10","upper":"11"}
+            quotes = {symbol:{**quote,"name":name} for symbol, name in (
+                ("sz000001","平安银行"),("sh601318","中国平安"),("sh600000","浦发银行"),
+                ("sh600010","ST平安"),("sh600011","已排除平安"),("sh600012","监管平安"),
+                ("sz920001","北交所平安"))}
+            quotes["sz300123"] = {"name":"缺价平安","close":"0","upper":"11"}
+            db.execute("INSERT INTO session VALUES (?,?)",(STAMP,json.dumps({
+                "observationQuotes":quotes,"risk":{"sh600012":{"excluded":True}}})))
+            db.execute("INSERT INTO observation_pool VALUES (?,?,?)",(STAMP,NEXT,'{"stocks":[],"sectors":[],"issues":[]}'))
+            search = lambda term: adjustments.lookup_watch_stocks(db,{"600011"},NEXT,term)
+            self.assertEqual([row["code"] for row in search("平安")],["000001","601318"])
+            self.assertEqual(search(" 平安银行 ")[0]["exact"],True)
+            self.assertEqual(search("０００００１")[0]["name"],"平安银行")
+            self.assertEqual(search("浦发")[0]["exact"],False)
+            self.assertEqual(search("缺价平安"),[])
+            self.assertEqual(adjustments.lookup_watch_stocks(db,set(),STAMP,"平安"),[])
 
     def test_watch_reads_legacy_pool_dates_from_sql_columns(self):
         with closing(open_database(Path(":memory:"))) as db:

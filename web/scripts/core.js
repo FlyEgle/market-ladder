@@ -20,8 +20,9 @@ $('trade-day').innerHTML = data.length ? data.map(item => '<option value="' + es
 function syncNav() {
   const target = location.hash || '#overview';
   const page = ['#watch','#catalyst','#sprite','#settings','#lhb'].includes(target) ? target.slice(1) : 'review';
-  $('review-head').hidden = !['watch','review','lhb'].includes(page);
-  $('title').textContent = {watch:'次日观察池',lhb:'龙虎榜'}[page] || '涨停复盘';
+  const dateSlot = $((({watch:'watch-date-slot',lhb:'lhb-date-slot'})[page]) || 'review-date-slot');
+  const archiveDate = $('archive-date-control');
+  if (dateSlot && archiveDate.parentElement !== dateSlot) dateSlot.append(archiveDate);
   document.querySelectorAll('[data-page]').forEach(block => { block.hidden = block.dataset.page !== page; });
   document.querySelectorAll('.top nav a').forEach(item => {
     const active = item.hash === (page === 'review' ? '#overview' : target);

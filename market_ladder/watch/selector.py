@@ -15,7 +15,6 @@ from market_ladder.review.lhb import risks
 LOG = logging.getLogger("observation")
 QUOTE_FIELDS = ("stamp", "open", "high", "low", "close", "previous", "upper", "amount", "lots", "turnover", "activity", "bid", "bidLots", "floatCap", "lower")
 MIN_AMOUNT = 50_000_000
-WATCH_POOL_LIMIT = 46
 MANUAL_SECTOR = "focus:手动自选"
 MANUAL_ROLE = "手动自选"
 
@@ -295,6 +294,22 @@ def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=Fal
                 issues.append(f"{missing_risk} 只入池候选的扫雷数据暂缺")
             if confirmed_risk:
                 issues.append(f"追加扫雷排除 {confirmed_risk} 只候选")
+        missing_activity = 0
+        for symbol, item in selected.items():
+            if item["primaryRole"] != ROLES[0]:
+                continue
+            quote = quotes.get(symbol, {})
+            if value := decimal(quote.get("activity")):
+                if value > 0:
+                    item.update(activity=float(value), volumeRatio=float(value))
+            if missing_activity >= 2:
+                continue
+            try:
+                front_activity(bs, item, quote, past, provisional=session.get("provisional", False))
+            except (RuntimeError, OSError):
+                missing_activity += 1
+        if missing_activity:
+            issues.append("部分前排连板个股的 20 日成交额基准待补")
         ordered = sorted(selected.values(), key=lambda row: ROLES.index(row["primaryRole"]))
         codes = {}
         for symbol,row in selected.items():
@@ -319,6 +334,31 @@ def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=Fal
             bs.logout()
 
 
+def amount_median(history, dates):
+    amounts = [amount for day, row in history.items() if day in dates
+               and (amount := decimal(row.get("amount"))) is not None and amount >= 0]
+    return median(amounts) if len(amounts) >= 12 else None
+
+
+def front_activity(bs, row, quote, dates, *, provisional=False):
+    """Add the front runner's activity metrics without applying strong-stock admission rules."""
+    volume = decimal(quote.get("activity")) or decimal(row.get("volumeRatio")) or decimal(row.get("activity"))
+    typical = decimal(row.get("medianAmount20"))
+    amount = decimal(row.get("amount"))
+    if not typical:
+        end = dates[-2] if provisional else dates[-1]
+        history = day_history(bs, row["symbol"], dt.date.fromisoformat(dates[0]), dt.date.fromisoformat(end))
+        if dates[-1] not in history and amount is not None:
+            history[dates[-1]] = {"amount": amount}
+        typical = amount_median(history, dates)
+    if typical and typical > 0:
+        row["medianAmount20"] = float(typical)
+        if not volume and amount is not None and amount > 0:
+            volume = amount / typical
+    if volume and volume > 0:
+        row.update(activity=float(volume), volumeRatio=float(volume))
+
+
 def verify_strong(bs, symbol, quote, day, dates, *, provisional=False):
     end = dt.date.fromisoformat(dates[-2]) if provisional else day
     history = day_history(bs, symbol, dt.date.fromisoformat(dates[0]), end)
@@ -334,9 +374,7 @@ def verify_strong(bs, symbol, quote, day, dates, *, provisional=False):
         raise RuntimeError("当日日线或 ST 字段暂缺")
     if final["isST"] == "1" or final.get("tradestatus") != "1":
         return None
-    amounts = [amount for key, row in history.items() if key in dates
-               and (amount := decimal(row.get("amount"))) is not None and amount >= 0]
-    typical = median(amounts) if len(amounts) >= 12 else None
+    typical = amount_median(history, dates)
     if not typical or typical < MIN_AMOUNT:
         return None
     close, high, previous = (price_tick(decimal(final.get(key))) for key in ("close","high","preclose"))

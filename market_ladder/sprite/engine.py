@@ -38,27 +38,32 @@ def expected_cash(reference, end, seconds):
 
 
 def baseline(history, days, *, width=1):
+    amounts = {day: {slot: bar.amount for slot,bar in history.get(day, {}).items()} for day in days[-HISTORY:]}
+    return amount_baseline(amounts, days, width=width)
+
+
+def amount_baseline(history, days, *, width=1, smooth=True):
     """Estimate each slot independently over the latest 20 trading sessions."""
     prior = days[-HISTORY:]
     if len(prior) < MIN_SAMPLES:
         return {}, {}
     by_slot = [history.get(day, {}) for day in prior]
-    by_slot = [slots for slots in by_slot if any(bar.amount > 0 for bar in slots.values())]
+    by_slot = [slots for slots in by_slot if any(amount > 0 for amount in slots.values())]
     if len(by_slot) < MIN_SAMPLES:
         return {}, {}
     totals = {}
     windows = {}
     for slot in set.union(*(set(day) for day in by_slot)):
-        samples = [day[slot].amount for day in by_slot if slot in day]
+        samples = [day[slot] for day in by_slot if slot in day]
         if len(samples) >= MIN_SAMPLES and (value := median(samples)) > 0:
             totals[slot] = value
         slots = range(slot - 4, slot + 1)
         if width == 1 and bar_segment(slot) and bar_segment(slot - 4) == bar_segment(slot):
-            samples = [sum(day[point].amount for point in slots) for day in by_slot
+            samples = [sum(day[point] for point in slots) for day in by_slot
                        if all(point in day for point in slots)]
             if len(samples) >= MIN_SAMPLES and (value := median(samples)) > 0:
                 windows[slot] = value
-    if width == 1:
+    if width == 1 and smooth:
         raw = totals
         totals = raw.copy()
         for slot in raw:

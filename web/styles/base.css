@@ -1,5 +1,8 @@
 :root {
   color-scheme: light;
+  --select-arrow:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='m4 6 4 4 4-4' fill='none' stroke='%2363758e' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  --primary:#a12739;--primary-hover:#8a1c2e;--primary-ink:#fff;
+  --retail-bg:#ffe3bd;--retail-ink:#743707;
   --page:#f2f4f7; --card:#fff; --ink:#19253a; --quiet:#5d6a7f;
   --line:#dfe5ed; --red:#bd3140; --red-soft:#fff0f0; --green:#087d65;
   --gold:#9e651c; --max:1440px;
@@ -15,6 +18,10 @@
 body {margin:0; min-width:320px}
 button,input,select {font:inherit; color:inherit}
 button {cursor:pointer}
+select {-webkit-appearance:none;appearance:none;color:var(--ink);border:1px solid var(--line);border-radius:7px;
+  background:var(--card) var(--select-arrow) no-repeat right 9px center / 14px;
+  padding:6px 29px 6px 10px;font-size:14px;max-width:100%}
+a:focus-visible,[tabindex]:focus-visible {outline-offset:-2px}
 button:focus-visible,input:focus-visible,select:focus-visible,a:focus-visible,summary:focus-visible,canvas:focus-visible {
   outline:2px solid #366dcc; outline-offset:3px
 }
@@ -69,12 +76,15 @@ dialog::backdrop {background:#13213baa;backdrop-filter:blur(2px)}
 .metric-strip {display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:6px;margin-bottom:9px}
 .metric-strip div {background:#fff;border:1px solid var(--line);border-radius:6px;padding:6px 8px;min-width:0}
 .metric-strip small {display:block;color:var(--quiet);font-size:12px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-.metric-strip strong {font-size:17px;font-variant-numeric:tabular-nums;white-space:nowrap}
+.metric-strip strong {display:block;overflow:hidden;text-overflow:ellipsis;font-size:17px;font-variant-numeric:tabular-nums;white-space:nowrap}
 .detail-grid {display:grid;grid-template-columns:minmax(0,1.85fr) minmax(250px,1fr);gap:9px;align-items:start}
 .chart-panel,.feed-panel {min-width:0;border:1px solid var(--line);border-radius:8px;background:#fff;overflow:hidden}
 :root[data-theme="dark"] {
   color-scheme:dark;--page:#101722;--card:#171f2d;--ink:#e2e9f5;--quiet:#a7b3c7;--line:#313e52;
   --soft:#202b3c;--red:#ff8b91;--red-soft:#422b38;--green:#66ccb2;--gold:#dbb375;
+  --select-arrow:url("data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'><path d='m4 6 4 4 4-4' fill='none' stroke='%23a4abc8' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'/></svg>");
+  --primary:#a5374b;--primary-hover:#c14359;
+  --retail-bg:#4b2c18;--retail-ink:#ffbf74;
   --tape-price:#6db9ff;--tape-vwap:#efbc65;--tape-median:#a4abc8;--tape-index:#c995f6;
   --ma-5:#ffca70;--ma-10:#d1a7ff;--ma-20:#5cbaff;--ma-30:#70d8b9;--ma-60:#e3e9f4;
   --chart-volume-up:#bc5d6d;--chart-volume-down:#428d7b;--chart-limit:#eb8893;--chart-crosshair:#a7b5cb;

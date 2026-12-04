@@ -96,6 +96,7 @@ class SectorTape:
             members[symbol]=event
             if len(members)>=2 and stamp-self.last.get(key,0)>=180:
                 self.last[key]=stamp
-                emitted.append({**event, "kind":RESONANCE, "sector":key, "sectorName":group["name"],
+                stock_event = {k: v for k, v in event.items() if k != "stage"}
+                emitted.append({**stock_event, "kind":RESONANCE, "sector":key, "sectorName":group["name"],
                                 "members":sorted(members), "window":180})
         return emitted

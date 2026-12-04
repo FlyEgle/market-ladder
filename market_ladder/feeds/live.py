@@ -6,10 +6,12 @@ import logging
 import math
 import socket
 import time
+from bisect import bisect_right
 from contextlib import suppress
 from dataclasses import replace
 
 import requests
+from urllib3.util import Timeout
 
 from market_ladder.feeds.market import (
     QQUOTE,
@@ -28,6 +30,20 @@ from market_ladder.sprite.engine import MAX_GAP
 from market_ladder.sprite.resonance import INDEX
 
 LOG = logging.getLogger("sprite")
+QUOTE_BATCH_SIZE = 80
+TENCENT_BATCHES_PER_POLL = 3
+TDX_BATCHES_PER_POLL = 6
+POLL_BUDGET = 2.8
+PRIMARY_BUDGET = 1.8
+
+
+def quote_batches(symbols, cursor, size, count):
+    """Take a bounded round from a sorted ring, resuming after the last attempted symbol."""
+    ordered = sorted(set(symbols))
+    start = bisect_right(ordered, cursor) if cursor else 0
+    ordered = ordered[start:] + ordered[:start]
+    for offset in range(0, min(len(ordered), size * count), size):
+        yield ordered[offset:offset + size]
 
 
 def sampled(point, requested, received):
@@ -183,7 +199,7 @@ def tdx_close_quotes(provider, preferred, symbols):
 
 class QuotesFeed:
     def __init__(self, stocks, client=None):
-        self.symbols = [stock["symbol"] for stock in stocks if stock.get("isST") is not True and not risky_name(stock.get("name"))]
+        self.symbols = []
         self.tdx = client
         self.http = requests.Session()
         self.http.headers.update({"Referer": "https://gu.qq.com/", "User-Agent": "Mozilla/5.0"})
@@ -197,40 +213,60 @@ class QuotesFeed:
         self.validated = set()
         self.validate_at = 0
         self.index = None
+        self.tdx_cursor = None
+        self.tencent_cursor = {"live": None, "auction": None}
+        self.replace_stocks(stocks)
 
-    def raw_tencent(self, symbols):
+    def replace_stocks(self, stocks):
+        symbols = [row["symbol"] for row in stocks if row.get("isST") is not True and not risky_name(row.get("name"))]
+        if set(symbols).difference(self.symbols):
+            self.validate_at = self.partial_at = 0
+        self.symbols = symbols
+
+    def raw_tencent(self, symbols, *, deadline=None, stream="live"):
         if time.monotonic() < self.suspend_until or not symbols:
             return {}
-        try:
-            response = self.http.get(QQUOTE + ",".join(symbols), timeout=(1.2, 1.6))
-            if response.status_code in (403, 429):
-                wait = response.headers.get("Retry-After", "")
-                self.suspend_until = time.monotonic() + max(60, int(wait) if wait.isdigit() else 60)
-                LOG.warning("腾讯返回 %s，暂停热备请求至少 60 秒", response.status_code)
-            response.raise_for_status()
-            today = dt.datetime.now(SHANGHAI).strftime("%Y%m%d")
-            rows = dict(quote_records(response.content))
-            self.errors = 0
-            days = {symbol:row for symbol,row in rows.items() if row["stamp"].startswith(today)}
-            for symbol,row in days.items():
-                if symbol != INDEX and risky_name(row["name"]):
-                    self.discarded.add(symbol)
-            return days
-        except (requests.RequestException, ValueError):
-            self.errors += 1
-            if self.errors >= 3:
-                self.suspend_until = max(self.suspend_until, time.monotonic() + min(60, 3 * self.errors))
-        return {}
+        deadline = deadline if deadline is not None else time.monotonic() + POLL_BUDGET
+        found = {}
+        for batch in quote_batches(symbols, self.tencent_cursor[stream], QUOTE_BATCH_SIZE, TENCENT_BATCHES_PER_POLL):
+            remaining = deadline - time.monotonic()
+            if remaining < .15:
+                break
+            self.tencent_cursor[stream] = batch[-1]
+            try:
+                response = self.http.get(QQUOTE + ",".join(batch), timeout=Timeout(total=remaining, connect=1.2, read=1.6))
+                if response.status_code in (403, 429):
+                    wait = response.headers.get("Retry-After", "")
+                    self.suspend_until = time.monotonic() + max(60, int(wait) if wait.isdigit() else 60)
+                    LOG.warning("腾讯返回 %s，暂停热备请求至少 60 秒", response.status_code)
+                    break
+                response.raise_for_status()
+                received = time.time()
+                today = dt.datetime.fromtimestamp(received, SHANGHAI).strftime("%Y%m%d")
+                expected = set(batch)
+                rows = {symbol: {**row, "received_at": received} for symbol,row in quote_records(response.content)
+                        if symbol in expected and row["stamp"].startswith(today)}
+                if not rows:
+                    raise ValueError("腾讯未返回当日快照")
+                self.errors = 0
+                self.discarded.update(symbol for symbol,row in rows.items() if symbol != INDEX and risky_name(row["name"]))
+                found.update(rows)
+            except (requests.RequestException, ValueError):
+                self.errors += 1
+                if self.errors >= 3:
+                    self.suspend_until = max(self.suspend_until, time.monotonic() + min(60, 3 * self.errors))
+                    break
+        return found
 
-    def tencent(self, symbols, *, validate=False):
+    def tencent(self, symbols, *, validate=False, deadline=None):
         result = {}
-        for symbol,row in self.raw_tencent(symbols).items():
+        for symbol,row in self.raw_tencent(symbols, deadline=deadline).items():
             if symbol == INDEX:
                 try:
                     stamp = dt.datetime.strptime(row["stamp"],"%Y%m%d%H%M%S").replace(tzinfo=SHANGHAI).timestamp()
                     item = index_point(stamp,row["close"],row["previous"],row["amount"],"腾讯")
                     if item:
-                        result[symbol] = item
+                        result[symbol] = replace(item, observed_at=row["received_at"])
                 except ValueError:
                     continue
                 continue
@@ -240,23 +276,31 @@ class QuotesFeed:
                 self.static[symbol]=(row["previous"],row["upper"])
                 self.validated.add(symbol)
             if parsed := tencent_point(symbol,row):
-                result[symbol]=parsed
+                result[symbol] = replace(parsed, observed_at=row["received_at"])
         return result
 
     def auction(self):
-        return self.raw_tencent([symbol for symbol in self.symbols if symbol not in self.discarded])
+        return self.raw_tencent([symbol for symbol in self.symbols if symbol not in self.discarded], stream="auction")
 
-    def poll(self):
-        started = time.monotonic()
-        requested_at = time.time()
+    def primary_quotes(self, requested_at, deadline):
         today = dt.datetime.fromtimestamp(requested_at, SHANGHAI).date()
-        primary = {}
-        if self.tdx is not None:
+        symbols = set(self.symbols) - self.discarded - {INDEX}
+        groups = quote_batches(symbols, self.tdx_cursor, QUOTE_BATCH_SIZE - 1, TDX_BATCHES_PER_POLL)
+        found = {}
+        last_error = None
+        for index, batch in enumerate(groups if symbols else [()]):
+            if time.monotonic() >= deadline:
+                break
+            if batch:
+                self.tdx_cursor = batch[-1]
+            expected = {*batch, INDEX} if index == 0 else set(batch)
             try:
-                data = self.tdx.quotes([symbol[2:] for symbol in [*self.symbols,INDEX] if symbol not in self.discarded])
-                now = time.time()
+                data = self.tdx.quotes([symbol[2:] for symbol in sorted(expected)])
+                received = time.time()
                 for row in data.to_dict("records"):
                     symbol = ("sh" if row["market"] == 1 else "sz") + row["code"]
+                    if symbol not in expected:
+                        continue
                     if symbol == INDEX:
                         try:
                             stamp = dt.datetime.combine(today,dt.time.fromisoformat(str(row.get("servertime"))),SHANGHAI).timestamp()
@@ -265,18 +309,25 @@ class QuotesFeed:
                         item = index_point(stamp,row.get("price"),row.get("last_close"),row.get("amount"),"通达信")
                     else:
                         item = tdx_point(symbol, row, today, self.static.get(symbol))
-                    if quote := sampled(item, requested_at, now):
-                        primary[symbol] = quote
-                if not (primary.keys()-{INDEX}):
-                    raise ValueError("通达信未返回可核验的股票快照")
-                self.tdx_errors = 0
+                    if quote := sampled(item, requested_at, received):
+                        found[symbol] = quote
             except Exception as error:
-                self.tdx_errors += 1
-                if self.tdx_errors >= 3:
-                    LOG.warning("通达信连续失败，切换腾讯热备：%s", type(error).__name__)
-                    with suppress(Exception):
-                        self.tdx.close()
-                    self.tdx = None
+                last_error = type(error).__name__
+        if found.keys() - {INDEX} or (not symbols and INDEX in found):
+            self.tdx_errors = 0
+        else:
+            self.tdx_errors += 1
+            if self.tdx_errors >= 3:
+                LOG.warning("通达信连续失败，切换腾讯热备：%s", last_error or "缺少可核验快照")
+                with suppress(Exception):
+                    self.tdx.close()
+                self.tdx = None
+        return found
+
+    def poll(self):
+        started = time.monotonic()
+        requested_at = time.time()
+        primary = self.primary_quotes(requested_at, started + PRIMARY_BUDGET) if self.tdx is not None else {}
         eligible = (set(self.symbols) - self.discarded) | {INDEX}
         # One same-day validation at startup. Subsequent Tencent calls are
         # only needed for quotes the primary did not deliver.
@@ -292,7 +343,7 @@ class QuotesFeed:
         if validate:
             requested |= pending_validation | ({INDEX} - primary.keys())
             self.validate_at = started + 60
-        backup = self.tencent(sorted(requested), validate=validate) if requested else {}
+        backup = self.tencent(sorted(requested), validate=validate, deadline=started + POLL_BUDGET) if requested else {}
         for symbol, item in primary.items():
             if symbol == INDEX:
                 continue
@@ -302,7 +353,12 @@ class QuotesFeed:
             else:
                 self.static[symbol] = (item.reference, item.upper)
         now = time.time()
-        self.index = primary.get(INDEX) or sampled(backup.get(INDEX), requested_at, now)
+
+        def backup_quote(symbol):
+            value = backup.get(symbol)
+            return sampled(value, requested_at, value.observed_at or now) if value else None
+
+        self.index = primary.get(INDEX) or backup_quote(INDEX)
         found = []
         for symbol in self.symbols:
             if symbol in self.discarded:
@@ -311,7 +367,7 @@ class QuotesFeed:
             # validation or a partial backup request times out.
             item = primary.get(symbol)
             if item is None:
-                item = sampled(backup.get(symbol), requested_at, now)
+                item = backup_quote(symbol)
             if item is not None:
                 found.append(item)
         self.round_trip = round((time.monotonic() - started) * 1000)
