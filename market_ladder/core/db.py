@@ -3,12 +3,32 @@
 import sqlite3
 
 
-_SCHEMA = """
+CARD_ATTEMPT_SCHEMA = """CREATE TABLE IF NOT EXISTS feishu_card_attempt(
+    day TEXT NOT NULL, id TEXT NOT NULL, route TEXT NOT NULL, recipient TEXT NOT NULL,
+    attempt INTEGER NOT NULL, started REAL NOT NULL, reason TEXT, http_status INTEGER, business_code INTEGER, request_id TEXT,
+    PRIMARY KEY(day,id,route,recipient,attempt))"""
+
+_SCHEMA = CARD_ATTEMPT_SCHEMA + ";\n" + """
         CREATE TABLE IF NOT EXISTS session (day TEXT PRIMARY KEY, payload TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS maintenance_run(day TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS archive_quote_extras(day TEXT PRIMARY KEY, payload BLOB NOT NULL);
+        CREATE TABLE IF NOT EXISTS market_daily_quotes(
+            day TEXT NOT NULL, symbol TEXT NOT NULL, close REAL NOT NULL, previous REAL, amount REAL NOT NULL,
+            turnover REAL, PRIMARY KEY(day,symbol));
+        CREATE INDEX IF NOT EXISTS market_daily_quotes_symbol_day ON market_daily_quotes(symbol,day);
+        CREATE TABLE IF NOT EXISTS rotation_day(
+            day TEXT NOT NULL, group_key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(day,group_key));
+        CREATE TABLE IF NOT EXISTS market_attention(
+            day TEXT PRIMARY KEY, market_amount REAL, median_turnover REAL, amount_pct60 REAL, amount_pct250 REAL,
+            amount_peak_ratio REAL, hot_top20_sum REAL, hot_top20_median REAL, hot_source TEXT, hot_captured_at TEXT,
+            wechat_index REAL, douyin_index REAL, note TEXT, updated_at TEXT);
         CREATE TABLE IF NOT EXISTS fundamentals
             (day TEXT NOT NULL, symbol TEXT NOT NULL, payload TEXT, PRIMARY KEY(day, symbol));
         CREATE TABLE IF NOT EXISTS detail
             (day TEXT NOT NULL, symbol TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(day, symbol));
+        CREATE TABLE IF NOT EXISTS holdings(
+            symbol TEXT PRIMARY KEY, code TEXT NOT NULL, name TEXT NOT NULL, cost REAL, stop_loss REAL,
+            note TEXT, created_at TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS observation_pool
             (source_day TEXT PRIMARY KEY, target_day TEXT NOT NULL UNIQUE, payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS watch_adjustment (
@@ -43,6 +63,8 @@ _SCHEMA = """
             first_seal REAL, last_seal REAL, open_count INTEGER NOT NULL, seal_peak REAL, seal_now REAL,
             board_level INTEGER NOT NULL, concepts TEXT NOT NULL, updated REAL NOT NULL, payload TEXT NOT NULL,
             PRIMARY KEY(day,symbol));
+        CREATE TABLE IF NOT EXISTS intraday_floor (
+            day TEXT NOT NULL, symbol TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(day,symbol));
         CREATE TABLE IF NOT EXISTS intraday_limit_event (
             id INTEGER PRIMARY KEY, day TEXT NOT NULL, symbol TEXT NOT NULL, stamp REAL NOT NULL,
             kind TEXT NOT NULL, source TEXT NOT NULL, payload TEXT NOT NULL,
@@ -101,6 +123,11 @@ _SCHEMA = """
             id TEXT PRIMARY KEY, target_day TEXT, approved_at TEXT NOT NULL, payload TEXT NOT NULL);
         CREATE INDEX IF NOT EXISTS catalyst_personal_target ON catalyst_personal(target_day,approved_at);
 
+        CREATE TABLE IF NOT EXISTS review_pool_receipt (
+            recipient TEXT NOT NULL, source_day TEXT NOT NULL, target_day TEXT NOT NULL,
+            members TEXT NOT NULL, pending TEXT, state TEXT NOT NULL DEFAULT 'ready',
+            attempts INTEGER NOT NULL DEFAULT 0, due REAL NOT NULL DEFAULT 0,
+            revision INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(recipient,source_day));
         CREATE TABLE IF NOT EXISTS delivery (recipient TEXT NOT NULL, item TEXT NOT NULL, PRIMARY KEY(recipient,item));
 """
 
@@ -125,12 +152,17 @@ def ensure_column(db, table, column, declaration):
 
 def initialize(db):
     db.executescript(_SCHEMA)
+    for column in ("open", "low", "upper"):
+        ensure_column(db, "market_daily_quotes", column, "REAL")
+    ensure_column(db, "market_attention", "median_turnover", "REAL")
+    ensure_column(db, "market_attention", "hot_captured_at", "TEXT")
     ensure_column(db, "sprite_ticks", "market_stamp", "REAL")
     ensure_column(db, "sprite_ticks", "received_at", "REAL")
     ensure_column(db, "sprite_alert_jobs", "priority", "INTEGER NOT NULL DEFAULT 0")
     ensure_column(db, "sprite_card_delivery", "priority", "INTEGER NOT NULL DEFAULT 0")
     ensure_column(db, "lhb_seat_alias", "style", "TEXT NOT NULL DEFAULT ''")
     ensure_column(db, "limit_radar_alert", "members", "TEXT")
+    ensure_column(db, "limit_radar_alert", "queued_at", "REAL")
 
 
 def open_database(path):

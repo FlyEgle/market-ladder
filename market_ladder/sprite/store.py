@@ -108,11 +108,12 @@ def write_event(db, day, event):
     return bool(cur.rowcount)
 
 
-def queue_alerts(db, day, items):
+def queue_alerts(db, day, items, *, stamp=None):
     lanes = defaultdict(list)
     for item in items:
-        lanes[int(item.get("kind") in (RESEAL, SWEEP))].append(item)
-    stamp = time.time()
+        lanes[int(bool(item.get("holdingRisk")) or item.get("kind") in (RESEAL, SWEEP))].append(item)
+    if stamp is None:
+        stamp = time.time()
     db.executemany("INSERT INTO sprite_alert_jobs(day,stamp,payload,priority) VALUES(?,?,?,?)",
                    ((day, stamp, json.dumps(rows, ensure_ascii=False), priority) for priority, rows in lanes.items()))
 

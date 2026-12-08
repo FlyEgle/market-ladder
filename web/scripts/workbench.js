@@ -25,6 +25,7 @@ function paintRefreshButton(state) {
 }
 
 function spriteLive(state) {
+  if (['收盘回看','离线回看','已结束监控'].includes(state?.phase)) return false;
   return state?.mode ? state.mode === 'live' :
     Boolean(state?.updated && state.phase !== '已结束监控');
 }
@@ -34,10 +35,11 @@ function paintWorkbenchMode(state) {
   badge.hidden=wb.page !== 'sprite';
   if (badge.hidden) return;
   const live=spriteLive(state);
-  const label=live ? (state.phase === '监控中' ? '实盘监控中' : '实盘模式') :
+  const reviewing=state?.mode==='live' && !live;
+  const label=reviewing ? '服务在线 · 收盘回看' : live ? (state.phase === '监控中' ? '实盘监控中' : '实盘模式') :
     served && !state ? '正在确认服务模式…' : '离线预览模式';
   if (badge.textContent!==label) badge.textContent=label;
-  badge.setAttribute('data-mode',live?'live':'preview');
+  badge.setAttribute('data-mode',state?.mode==='live' || live?'live':'preview');
   badge.title=state?.phase || '';
 }
 
@@ -83,7 +85,7 @@ async function checkRefreshStatus() {
     if (status.ifindAccess) paintIfindAccess(status.ifindAccess);
     paintRefresh(status);
     refreshView.state=status.state;
-    if (status.archivedAt && status.archivedAt !== data[0]?.captured) refreshView.pending=true;
+    if (status.historical ? refreshView.requested && status.state === 'done' : status.archivedAt && status.archivedAt !== data[0]?.captured) refreshView.pending=true;
     const canReload=['review','watch','lhb'].includes(wb.page) && !$('detail').open;
     if (canReload && refreshView.pending) {
       location.reload();
@@ -139,7 +141,26 @@ function showWorkbenchSettings(config) {
   $('test-card').disabled = !config.configured;
 }
 
+let holdingModule;
+function loadHoldings() {
+  if (!$('holding-panel')) return;
+  if (!holdingModule) holdingModule=import('/assets/holdings.js').then(m=>m.mountHoldings($,esc,workbenchRequest,()=>wb.sprite))
+    .catch(error=>{holdingModule=null;throw error;});
+  holdingModule.then(refresh=>refresh()).catch(error=>{$('holding-status').textContent=error.message;});
+}
+
+async function loadExtensions(page) {
+  const node = $(page === 'watch' ? 'strategy-result' : 'ops-health');
+  try {
+    const module = await import('/assets/extensions.js');
+    await module.mount(page, $, esc, workbenchRequest, cleanIndustry);
+  } catch (error) { node.textContent = error.message; }
+}
+
 if (served) {
+  $('strategy-replay')?.addEventListener('toggle', () => {
+    if ($('strategy-replay').open) loadExtensions('watch');
+  });
   queueRefreshCheck(0);
   $('feishu-form').hidden = false;
   for (const id of ['sprite-offline','settings-offline']) $(id).hidden = true;
@@ -176,11 +197,12 @@ function openWorkbenchPage(page) {
   if (!served) return;
   clearTimeout(wb.timer);
   if (page === 'settings') {
+    loadExtensions('settings');
     workbenchRequest('/settings').then(showWorkbenchSettings).catch(error => {
       $('settings-status').textContent = error.message;
     });
   }
-  if (page === 'sprite') pollTape();
+  if (page === 'sprite') {loadHoldings();pollTape();}
   if (page === 'catalyst') {
     $('personal-research').hidden = false;
     if (!personalView.busy) loadPersonal();
@@ -270,6 +292,7 @@ async function pollTape() {
     if (wb.page === 'sprite') {
       if (spriteLive(wb.sprite)) playTapeEvents(wb.sprite);
       paintTapeLists();
+      loadHoldings();
       await refreshTapeChart();
     }
   } catch (error) { $('sprite-health').textContent = '行情状态暂不可用'; }

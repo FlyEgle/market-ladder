@@ -24,13 +24,13 @@ from market_ladder.workbench.server import make_server
 
 def load_window(path):
     with closing(sqlite3.connect(path.resolve().as_uri()+"?mode=ro",uri=True)) as db:
-        day,=db.execute("SELECT max(day) FROM sprite_ticks").fetchone()
-        stamp=dt.datetime.fromisoformat(day+"T14:48:00").replace(tzinfo=SHANGHAI).timestamp()
-        rows=db.execute("""SELECT symbol,stamp,price FROM sprite_ticks WHERE day=?
-            AND stamp BETWEEN ? AND ? ORDER BY stamp""",(day,stamp-12,stamp+48)).fetchall()
-        if not rows:
-            raise ValueError("该库缺少 14:48 回放片段")
-        return day,stamp,rows
+        for day, in db.execute("SELECT DISTINCT day FROM sprite_ticks ORDER BY day DESC"):
+            stamp=dt.datetime.fromisoformat(day+"T14:48:00").replace(tzinfo=SHANGHAI).timestamp()
+            rows=db.execute("""SELECT symbol,stamp,price FROM sprite_ticks WHERE day=?
+                AND stamp BETWEEN ? AND ? ORDER BY stamp""",(day,stamp-12,stamp+48)).fetchall()
+            if rows:
+                return day,stamp,rows
+        raise ValueError("该库缺少 14:48 回放片段")
 
 
 def writer(path,day,ready,stop):
@@ -38,13 +38,20 @@ def writer(path,day,ready,stop):
     groups=[{"name":f"板块{i}","kind":"concept","symbols":symbols[i:i+200]} for i in range(0,4800,20)]
     radar=Radar(day,{s:s for s in symbols},groups,{})
     with closing(open_database(path)) as db:
+        start=dt.datetime.fromisoformat(day+"T10:00:00").replace(tzinfo=SHANGHAI).timestamp()
+        step=0
         while not stop.is_set():
-            now=time.time()
+            now=start+step*3
+            step+=1
             for i,s in enumerate(symbols):
                 hit=i%25==0
                 price=11 if hit else 10.01
                 q={"symbol":s,"stamp":now,"close":price,"high":price,"upper":11,"previous":10,
                    "source":"回放","book":hit,"down":False,"change":10 if hit else .1,"amount":5e7,"fund":1e6}
+                if i%50==1:
+                    # Exercise 100 down-limit queues and their turnover windows in the isolated writer.
+                    q.update(close=9,high=10,down=True,lower=9,down_book=True,ask=9,
+                             sell_fund=60e6 if step<12 else 25e6,amount=5e7+step*2e6,change=-10,vwap=9.3)
                 radar.quote(q,now)
             flush(db,radar,radar.snapshot(now))
             ready.set()

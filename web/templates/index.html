@@ -8,6 +8,7 @@
 <style>
 <!--STYLE-->
 </style>
+<!--PANEL_STYLE-->
 </head>
 <body>
 <header class="top">
@@ -19,7 +20,7 @@
       <a href="#watch" aria-label="次日观察池"><span class="nav-context">次日</span>观察池</a>
       <a href="#catalyst" aria-label="盘前催化"><span class="nav-context">盘前</span>催化</a>
       <a href="#sprite" aria-label="短线精灵盯盘">短线精灵<span class="nav-context">盯盘</span></a>
-      <a href="#settings" aria-label="飞书配置"><span class="nav-context">飞书</span>配置</a>
+      <a href="#settings" aria-label="系统与配置"><span class="nav-context">系统与</span>配置</a>
     </nav>
     <div class="top-actions">
       <button class="reset" id="theme-switch" type="button" aria-label="切换深浅色模式">深色</button>
@@ -42,7 +43,7 @@
       <h1 id="title">收盘复盘</h1>
       <div class="scope" aria-label="收录范围"><span>沪深主板</span><span>创业板</span><span>科创板</span><span>过滤 ST</span><span id="excluded-stocks" hidden></span></div>
     </div>
-    <div class="page-actions" id="review-date-slot"><div class="tabs" id="limit-switch" aria-label="复盘模式" hidden><button class="tab" id="limit-archive" aria-pressed="true">收盘归档</button><button class="tab" id="limit-live" aria-pressed="false">实时雷达</button></div><div class="datebox" id="archive-date-control"><label for="trade-day">交易日</label><select id="trade-day"></select></div></div>
+    <div class="page-actions" id="review-date-slot"><div class="tabs" id="limit-switch" aria-label="复盘模式" hidden><button class="tab" id="limit-archive" aria-pressed="true">收盘归档</button><button class="tab" id="limit-live" aria-pressed="false">实时雷达</button></div><div class="datebox" id="archive-date-control"><label for="trade-day">交易日</label><select id="trade-day"></select><small id="archive-load-status" role="status"></small></div></div>
   </section>
 
   <section id="kpis" class="kpis" aria-label="收盘概览" data-page="review"></section>
@@ -56,6 +57,20 @@
         <div class="tabs"><button class="tab" data-index="day" aria-pressed="true">日线</button><button class="tab" data-index="minute" aria-pressed="false">分时</button></div>
       </div><div id="pulse-chart" aria-label="深成指日线或分时图"></div></div>
     </div>
+    <section class="attention-panel"><header class="attention-head"><h3>大周期温度计 <span id="attention-state" class="signal-badge"></span></h3><small id="attention-progress"></small></header>
+      <div id="attention-metrics" class="attention-metrics"></div>
+      <details id="attention-entry"><summary>记录本周微信指数</summary>
+        <form id="attention-form" class="rotation-controls">
+          <label>交易日 <input id="attention-day" required type="date"></label>
+          <label>微信五词均值 <input id="attention-wechat" placeholder="五词均值，如 1250000" type="number" min="0" step="any"></label>
+          <label>抖音指数 <input id="attention-douyin" placeholder="选填" type="number" min="0" step="any"></label>
+          <label>备注 <input id="attention-note" placeholder="选填" maxlength="240"></label>
+          <button id="attention-save" class="reset action-primary" type="submit" disabled>保存记录</button>
+          <button class="reset action-ghost" id="attention-clear-wechat" type="button" hidden>清空当日微信指数</button>
+          <button class="reset action-ghost" id="attention-clear-douyin" type="button" hidden>清空当日抖音指数</button></form>
+        <small>A股、股市、开户、证券、大盘五词取均值。每周取最后一次记录。</small>
+      </details><details id="attention-history"><summary>最近 6 条周度微信记录</summary><ul id="attention-recent"></ul></details><p id="attention-message" class="panel-note" role="status"></p>
+    </section>
   </section>
   <div id="review-panels" data-page="review">
     <div id="review-rankings" class="layout">
@@ -89,9 +104,19 @@
     <section id="limit-panel" class="panel" hidden>
       <div class="panel-head"><div><h2>涨停时间线</h2><div class="limit-status-line" role="status"><span id="limit-status" class="panel-note"></span><span id="limit-sentiment" class="limit-warning" hidden></span></div></div>
         <button id="limit-play" class="reset" hidden>播放当日实录</button></div>
-      <div class="radar-grid"><div><h3>最近变化</h3><ol id="limit-events" class="radar-feed"></ol></div>
-        <div><h3>板块首封时序</h3><div id="limit-sectors" class="radar-feed"></div></div>
-        <div><h3>炸板股与临时席位</h3><div id="limit-broken" class="radar-feed"></div></div></div>
+      <div class="radar-grid"><div><h3>最近变化</h3><ol id="limit-events" class="radar-feed"></ol><button id="limit-events-more" type="button" class="reset action-ghost radar-more" aria-controls="limit-events" aria-expanded="false" hidden>展开全部</button></div>
+        <div><h3>板块首封时序</h3><div id="limit-sectors" class="radar-feed"></div><button id="limit-sectors-more" type="button" class="reset action-ghost radar-more" aria-controls="limit-sectors" aria-expanded="false" hidden>展开全部</button></div>
+        <div><h3>炸板股与临时席位</h3><div id="limit-broken" class="radar-feed"></div><button id="limit-broken-more" type="button" class="reset action-ghost radar-more" aria-controls="limit-broken" aria-expanded="false" hidden>展开全部</button></div></div>
+      <section class="radar-floor" id="limit-rotation-panel"><h3>实时走强核心篮子</h3><div id="limit-rotation"></div></section>
+      <section class="radar-floor" aria-labelledby="limit-floor-title">
+        <h3 id="limit-floor-title">跌停放量撬板</h3>
+        <div id="limit-floors" class="floor-scroll">
+          <div id="limit-floor-events"></div>
+          <details id="limit-floor-watch"><summary id="limit-floor-watch-title">重点跌停盯防</summary>
+            <div id="limit-floor-watch-rows"></div>
+          </details>
+        </div>
+      </section>
       <p class="panel-note" id="limit-action-status" role="status"></p>
     </section>
   </div>
@@ -100,6 +125,17 @@
       <div><h1 id="watch-title">次日观察池</h1><p class="panel-note" id="watch-date"></p></div>
       <div class="page-actions" id="watch-date-slot"><a class="reset" href="#catalyst">盘前催化</a><a class="reset" href="#sprite">短线精灵</a><button class="reset" id="watch-export" hidden>导出 JSON</button></div>
     </div>
+    <details class="rotation-panel" id="rotation-panel">
+      <summary>动态板块核心轮动矩阵 <small>近 15 个交易日</small></summary>
+      <div id="rotation-filters" class="rotation-filters" role="group" aria-label="轮动状态筛选"></div>
+      <div class="rotation-controls"><label>指标 <select id="rotation-metric"><option value="excess">相对超额（%）</option><option value="relVolRatio">相对放量（×）</option><option value="ma20Breadth">MA20 广度（%）</option></select></label>
+        <input type="search" id="rotation-search" aria-label="筛选动态板块" placeholder="搜索板块名称">
+        <button class="reset action-ghost" id="rotation-prev">上一页</button><button class="reset action-ghost" id="rotation-next">下一页</button>
+        <small id="rotation-count"></small><span id="rotation-gap-control" hidden><label><input type="checkbox" id="rotation-show-gaps">显示缺档日期</label></span></div>
+      <p id="rotation-summary" class="panel-note"></p><div class="rotation-scroll" id="rotation-matrix"></div>
+      <div id="rotation-members"></div><p class="panel-note" id="rotation-status" role="status"></p>
+    </details>
+    <!--REPLAY-->
     <div id="watch-empty" class="empty" hidden>该日尚无已归档观察池。</div>
     <div id="watch-content" hidden>
       <form id="watch-adjust-form" class="filters watch-adjust" hidden>
@@ -107,7 +143,7 @@
         <button type="submit" class="reset action-primary">加入自选</button><span id="watch-adjust-status" class="filter-label" role="status"></span>
         <ul id="watch-lookup-list" class="watch-lookup-list" aria-label="匹配股票" hidden></ul>
       </form>
-      <div id="watch-roles" class="watch-sectors" role="group" aria-label="观察池四维分类"></div>
+      <div id="watch-roles" class="watch-sectors" role="group" aria-label="观察池角色分类"></div>
       <div id="watch-sectors" class="watch-sectors" role="group" aria-label="观察池板块"></div>
       <div class="filters">
         <label class="search"><span aria-hidden="true">⌕</span><input id="watch-search" type="search" placeholder="筛选已入池股票" aria-label="按名称或代码筛选已入池股票"></label>
@@ -265,8 +301,9 @@
     </div>
   </section>
   <section id="settings" data-page="settings" class="panel settings-panel" hidden>
-    <div class="panel-head page-heading"><div><h1>飞书配置</h1><p class="panel-note" id="feishu-status"></p></div></div>
+    <div class="panel-head page-heading"><div><h1>系统与配置</h1><p class="panel-note" id="feishu-status"></p></div></div>
     <p id="settings-offline" class="empty"><a href="http://127.0.0.1:8766/#settings">打开本机工作台配置飞书</a></p>
+    <div id="ops-health" aria-live="polite"></div>
     <div class="settings-grid">
       <form id="feishu-form" hidden>
       <label>机器人 Webhook <input id="feishu-webhook" type="password" autocomplete="off" placeholder="留空保留已保存的地址"></label>
@@ -284,6 +321,7 @@
         </dl>
       </aside>
     </div>
+    <!--EXTENSIONS-->
   </section>
 </main>
 <footer class="shell risk-notice" aria-label="重要提示">

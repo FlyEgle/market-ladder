@@ -11,6 +11,7 @@ from contextlib import closing, nullcontext, suppress
 from pathlib import Path
 
 
+from market_ladder.core.retention import decode_archive
 from market_ladder.core.db import connect_sqlite
 from market_ladder.feeds.eastmoney import announcements, related_news
 from market_ladder.feeds.history import intraday
@@ -360,7 +361,7 @@ def detail_cli(argv):
             result = on_demand_detail(symbol, day)
         else:
             session = db.execute("SELECT payload FROM session WHERE day=?", (stamp,)).fetchone()
-            quote = archived_quote(json.loads(session[0]), symbol) if session else {}
+            quote = archived_quote(decode_archive(db, session[0]), symbol) if session else {}
             statement = db.execute("SELECT payload FROM fundamentals WHERE day=? AND symbol=?", (stamp, symbol)).fetchone()
             result = on_demand_detail(symbol, day, name=quote.get("name"), close_quote=quote,
                 report=json.loads(statement[0]) if statement and statement[0] else None,

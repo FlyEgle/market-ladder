@@ -10,6 +10,7 @@ import time
 from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
 
+from market_ladder.review.attention import sample_close_heat
 from market_ladder.core.locks import database_lock
 
 from market_ladder.feeds.eastmoney import current_annotations, snapshot_annotations
@@ -82,9 +83,10 @@ def collect(args, db, excluded_codes, *, historical=False):
     now = dt.datetime.now(SHANGHAI)
     if historical and (day >= now.date() or args.quote_folder is None):
         raise RuntimeError("历史补档需要早于今天的交易日和同日原始快照目录")
-    if not historical and day != now.date():
+    repair = day < now.date() and getattr(args, "verify_close", False)
+    if not (historical or repair) and day != now.date():
         raise RuntimeError("免费腾讯快照只能刷新当天。历史日期从既有归档查看。")
-    if not historical and now.time() < dt.time(15, 15):
+    if not (historical or repair) and now.time() < dt.time(15, 15):
         raise RuntimeError("定榜从北京时间 15:15 开始。")
 
     def read_bao_data():
@@ -95,12 +97,14 @@ def collect(args, db, excluded_codes, *, historical=False):
         days = [row["calendar_date"] for row in dates if row["is_trading_day"] == "1"]
         if not days or day.isoformat() != days[-1]:
             raise NonTradingDay("所选日期不是 BaoStock 交易日。")
+        if not historical and not repair:
+            sample_close_heat(db, day.isoformat())
         reference = db.execute("SELECT json_extract(payload,'$.marketQuotes') FROM session WHERE day<? ORDER BY day DESC LIMIT 1",
                                (day.isoformat(),)).fetchone()
         try:
             basics, universe_note = verified_master(bs, args.db.parent / "provider", day,
                                                     json.loads(reference[0]) if reference and reference[0] else {},
-                                                    preferred, historical=historical)
+                                                    preferred, historical=historical or repair)
         except UniverseIncomplete as error:
             raise ArchiveDeferred(str(error)) from None
         return days, basics, active_master(basics, day), universe_note
@@ -112,7 +116,9 @@ def collect(args, db, excluded_codes, *, historical=False):
     preferred = preferred_tdx(args.tdx)
     td_executor = concurrent.futures.ThreadPoolExecutor(max_workers=2)
     # Keep market data independent from the availability of the optional concept panel.
-    td_future = td_executor.submit(read_concepts, args.block_file, args.db.parent / "provider", preferred, day)
+    provider = args.db.parent / "provider"
+    archived_concepts = repair and not (provider / f"concept-verified-{day}.json").exists()
+    td_future = None if archived_concepts else td_executor.submit(read_concepts, args.block_file, provider, preferred, day)
     try:
         report_refresh(args, "正在读取交易日历和股票名单")
         days, basics, active, universe_note = read_bao_data()
@@ -194,7 +200,10 @@ def collect(args, db, excluded_codes, *, historical=False):
         LOG.info("盘后报价 %s 条，进入涨停复核 %s 只", len(raw), len(candidates))
         report_refresh(args, f"已获取 {len(raw):,} 条收盘快照，正在核验 {len(candidates)} 只涨停候选")
         with suppress(RuntimeError, OSError):
-            industries = full_industries(args.db.parent / "provider", day, bs) or {}
+            industries = full_industries(provider, day, bs) or {}
+            if repair and not industries:
+                dated_industries = api_rows(bs.query_stock_industry(date=day.isoformat()))
+                industries = {row["code"].replace(".", ""): row["industry"] for row in dated_industries if row.get("industry")}
         history_start = dt.date.fromisoformat(days[-21])
         start = time.monotonic()
         close_probe = None
@@ -302,7 +311,7 @@ def collect(args, db, excluded_codes, *, historical=False):
                 else:
                     price_conflicts[symbol] = "通达信与腾讯收盘价或前收不符"
         try:
-            concept_frame, concept_source = td_future.result(timeout=45)
+            concept_frame, concept_source = td_future.result(timeout=45) if td_future else (None, "缺少同日概念快照")
         except Exception as error:
             concept_frame, concept_source = None, f"通达信板块读取失败（{type(error).__name__}）"
         if concept_frame is None:
@@ -334,6 +343,9 @@ def collect(args, db, excluded_codes, *, historical=False):
             states.append({"label": f"收盘初版：{sources}，17:30 后使用 BaoStock 复核", "count": None})
         active_groups = {symbol for symbol in active if not risky_name((raw.get(symbol) or {}).get("name") or basics[symbol]["code_name"])}
         membership = build_groups(industries, concept_frame, active_groups, full_industry=bool(industries))
+        if repair and prior.get("membership"):
+            membership = prior["membership"]
+            concept_source = prior.get("sources", {}).get("concept", "同日归档成分")
         group_rows = rank_groups(membership, stats, regular)
         stats.sort(key=lambda row: (-row["streak"], row["firstSeal"] or "99", -row["amount"], row["code"]))
         exceptions = {

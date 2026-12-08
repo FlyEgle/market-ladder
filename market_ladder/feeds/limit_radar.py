@@ -3,13 +3,12 @@ import datetime as dt
 import time
 from collections import deque
 from contextlib import suppress
-from decimal import Decimal
 
 import requests
 
 from market_ladder.feeds.eastmoney import pool_annotations
-from market_ladder.feeds.live import QuotesFeed, connect_best, tdx_time
-from market_ladder.feeds.market import SHANGHAI, decimal, limit_price, market_board, number, price_tick, risky_name
+from market_ladder.feeds.live import QuotesFeed, connect_best, tdx_time, traded_shares
+from market_ladder.feeds.market import SHANGHAI, decimal, limit_price, market_board, number, lower_price, risky_name
 
 POOLS = {"sealed":"getTopicZTPool", "broken":"getTopicZBPool",
          "down":"getTopicDTPool", "yesterday":"getYesterdayZTPool"}
@@ -92,14 +91,20 @@ def book(symbol, row, day, now, source):
             or upper != limit_price(ref,symbol) or close>upper or high and high>upper):
         return None
     bid, ask, size = (decimal(row.get(k)) for k in ("bid","ask","bidLots"))
-    lower = decimal(row.get("lower"))
-    if lower is None:
-        rate = Decimal(".20") if symbol.startswith(("sh688","sz30")) else Decimal(".10")
-        lower = price_tick(min(ref-Decimal(".01"),ref*(1-rate)))
+    lower = lower_price(ref, symbol)
+    reported_lower = decimal(row.get("lower"))
+    if lower <= 0 or close < lower or (reported_lower is not None and reported_lower != lower):
+        lower = None  # A disputed floor must not discard an otherwise valid upper-side quote.
+    ask_size = decimal(row.get("askLots"))
+    down_book = None if None in (lower, bid, ask, ask_size) else ask == lower and bid == 0 and ask_size > 0
+    lots, low = number(row.get("lots")), number(row.get("low"))
+    shares = traded_shares(amount, lots, low, float(high)) if lots and low and high else None
     sealed_book = None if None in (bid,ask,size) else bid==upper and ask==0 and size>0
     return {"symbol":symbol,"source":source,"stamp":at,"open":number(row.get("open")),"close":float(close),"upper":float(upper),
             "previous":float(ref),"high":float(high or close),"change":float((close/ref-1)*100),
-            "amount":amount,"down":close==lower,"book":sealed_book,
+            "lower":float(lower) if lower is not None else None,"ask":float(ask) if ask is not None else None,"down_book":down_book,
+            "sell_fund":float(lower * ask_size * (1 if symbol.startswith("sh688") else 100)) if down_book else (0 if down_book is False else None),
+            "vwap":amount/shares if shares else None,"amount":amount,"down":close==lower,"book":sealed_book,
             "fund":float(upper*size*(1 if symbol.startswith("sh688") else 100)) if sealed_book else None,
             "floatCap":number(row.get("floatCap")),"turnover":number(row.get("turnover"))}
 
@@ -160,7 +165,8 @@ class MarketBooks:
                         rows[symbol] = {"stamp":day.strftime("%Y%m%d")+clock.strftime("%H%M%S"),
                             "previous":ref,"upper":limit_price(ref,symbol),"close":item.get("price"),
                             "high":item.get("high"),"open":item.get("open"),"amount":item.get("amount"),"bid":item.get("bid1"),
-                            "ask":item.get("ask1"),"bidLots":item.get("bid_vol1")}
+                            "ask":item.get("ask1"),"bidLots":item.get("bid_vol1"),"askLots":item.get("ask_vol1"),
+                            "low":item.get("low"),"lots":item.get("vol")}
                 if not rows:
                     raise ValueError("空盘口")
                 self.errors = 0
@@ -187,26 +193,32 @@ class ScanRing:
         self.next_round = 0
         self.served_cold = False
 
-    def batch(self, now, hot, primary):
+    def batch(self, now, hot, primary, core=frozenset()):
         interval = 3 if primary else 15
-        ready = sorted((s for s in hot if self.due.get(s,0)<=now),key=lambda s:(self.due.get(s,0),s))
+        hot = hot | core
+        def ready(group):
+            return sorted((s for s in group if self.due.get(s, 0) <= now),
+                          key=lambda s: (self.due.get(s, 0), s))
+        batch = ready(core)[:BATCH]
+        if len(batch) == BATCH:
+            self.due.update((s, now + interval) for s in batch)
+            return batch
+        ordinary = ready(hot - core)
         if not self.round and now>=self.next_round:
             self.round.extend(s for s in self.symbols if s not in hot)
             self.next_round = now + (20 if primary else 25)
             self.next_cold = now
         # Give a due cold batch a turn even in a very broad rally.
-        if self.round and now>=self.next_cold and (not ready or not self.served_cold):
-            batch = []
+        if self.round and now>=self.next_cold and (not ordinary or not self.served_cold):
             while self.round and len(batch)<BATCH:
                 s=self.round.popleft()
                 if s not in hot and self.due.get(s,0)<=now:
                     batch.append(s)
             self.next_cold = now + min(.4, (16 if primary else 21)*BATCH/max(BATCH,len(self.symbols)))
             self.served_cold = True
-        else:
-            batch = ready[:BATCH]
-            if batch:
-                self.served_cold = False
+        elif ordinary:
+            self.served_cold = False
+        batch.extend(ordinary[:BATCH-len(batch)])
         for symbol in batch:
             self.due[symbol] = now+interval
         return batch

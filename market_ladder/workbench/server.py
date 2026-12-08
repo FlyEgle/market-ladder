@@ -24,13 +24,18 @@ from market_ladder.core.db import connect_sqlite, open_database
 from market_ladder.core.keychain import deepseek_keychain, ifind_keychain
 from market_ladder.workbench.ifind_session import IFindSession
 
-from market_ladder.core.settings import read_excluded_codes, save_settings
+from market_ladder.core.settings import custom_clusters, excluded_stocks, read_excluded_codes, save_settings
+from market_ladder.core.locks import database_lock
+from market_ladder.core.retention import maintain
+from market_ladder.review.replay import strategy_replay
+from market_ladder.watch import holdings
+from market_ladder.workbench.operations import feishu_cards, file_sizes, system_health
 from market_ladder.paths import EXCLUDED_STOCKS, ROOT, WEB_DIR
 from market_ladder.workbench.details import (
     completed_archive, merge_catalyst_detail, stock_detail_job, stock_detail_response, watch_stock_snapshot,
 )
 from market_ladder.workbench.refresh import ArchiveRefresh
-from market_ladder.workbench.renderer import render_page
+from market_ladder.workbench.renderer import render_page, render_session
 from market_ladder.workbench.series import ChartCache, chart_archives, series
 from market_ladder.feeds.market import SHANGHAI, market_board
 from market_ladder.sprite.feishu import card, configuration, sending_enabled, signed, valid_webhook
@@ -98,6 +103,60 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                 if route.path == "/":
                     with closing(connect()) as db:
                         return self.out(render_page(db, read_excluded_codes(EXCLUDED_STOCKS), service=True))
+                if route.path in ("/assets/base.css", "/assets/panels.css", "/assets/extensions.js", "/assets/extensions.css", "/assets/holdings.js"):
+                    name = route.path.rsplit("/", 1)[1]
+                    css = name.endswith(".css")
+                    file = WEB_DIR / ("styles" if css else "scripts") / name
+                    return self.out(file.read_text(encoding="utf-8"), content_type="text/css" if css else "text/javascript")
+                if route.path == "/holdings":
+                    with closing(connect()) as db:
+                        return self.out({"stocks":holdings.rows(db,dt.datetime.now(SHANGHAI).date().isoformat()),
+                                         "limit":holdings.LIMIT})
+                if route.path == "/strategy-replay":
+                    values = parse_qs(route.query, keep_blank_values=True).get("days", ["20"])
+                    if len(values) != 1 or not values[0].isascii() or not values[0].isdigit() or len(values[0]) > 3 or not 1 <= int(values[0]) <= 250:
+                        return self.out({"error": "回看范围为 1–250 个归档交易日"}, status=400)
+                    with closing(connect()) as db, db:
+                        db.execute("BEGIN")
+                        return self.out(strategy_replay(db, int(values[0])))
+                if route.path in ("/system-health", "/feishu-cards"):
+                    now = dt.datetime.now(SHANGHAI)
+                    with personal.credential_guard:
+                        personal.load_credentials()
+                        connected = personal.connected
+                        private_values = (personal.token, personal.saved_token)
+                    with closing(connect()) as db:
+                        if route.path == "/system-health":
+                            return self.out(system_health(db, db_path, view[0], ifind.status(db), connected,
+                                                          auto_catalyst, now))
+                        values = parse_qs(route.query, keep_blank_values=True).get("day", [now.date().isoformat()])
+                        try:
+                            if len(values) != 1 or dt.date.fromisoformat(values[0]).isoformat() != values[0]:
+                                raise ValueError
+                        except ValueError:
+                            return self.out({"error":"请使用 YYYY-MM-DD 日期"}, status=400)
+                        filters = parse_qs(route.query, keep_blank_values=True).get("state", ["all"])
+                        if len(filters) != 1 or filters[0] not in ("all", "failed", "sent"):
+                            return self.out({"error":"无效投递状态"}, status=400)
+                        return self.out(feishu_cards(db, db_path, values[0], (*private_values, ifind.token()),
+                                                    state_filter=filters[0]))
+                if route.path in ("/excluded-stocks","/custom-clusters"):
+                    with closing(connect()) as db:
+                        if route.path == "/excluded-stocks":
+                            return self.out(excluded_stocks(db, db_path, EXCLUDED_STOCKS))
+                        return self.out(custom_clusters(db, db_path, read_excluded_codes(EXCLUDED_STOCKS)))
+                if route.path == "/session":
+                    days = parse_qs(route.query).get("day", [])
+                    try:
+                        if len(days) != 1 or dt.date.fromisoformat(days[0]).isoformat() != days[0]:
+                            raise ValueError
+                    except ValueError:
+                        return self.out({"error": "请使用 YYYY-MM-DD 交易日"}, status=400)
+                    with closing(connect()) as db:
+                        session = render_session(db, days[0], read_excluded_codes(EXCLUDED_STOCKS), include_details=False)
+                    if session is None:
+                        return self.out({"error": "该交易日尚未归档"}, status=404)
+                    return self.out(session)
                 if route.path == "/state":
                     state = dict(view[0])
                     state["mode"] = "live" if auto_refresh else "preview"
@@ -112,7 +171,17 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                                             if row["symbol"][2:] not in excluded]}
                     return self.out(state)
                 if route.path == "/health":
-                    return self.out({"version": 12})
+                    return self.out({"version": 13})
+                if route.path == "/attention":
+                    from market_ladder.review.attention import attention_view
+                    try:
+                        day = dt.date.fromisoformat(parse_qs(route.query).get("day", [""])[0]).isoformat()
+                    except ValueError:
+                        return self.out({"error":"交易日格式无效"},status=400)
+                    with closing(connect()) as db:
+                        if not db.execute("SELECT 1 FROM session WHERE day=?", (day,)).fetchone():
+                            return self.out({"error":"该交易日尚未归档"},status=404)
+                        return self.out(attention_view(db,day))
                 if route.path == "/limit-live":
                     params = parse_qs(route.query)
                     try:
@@ -189,7 +258,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         frame = view[0]
                         partial = frame.get("_liveMinutes", {}).get(symbol) if frame.get("day") == day else None
                         return self.out(series(db, day, symbol, *archives, live_minute=partial))
-                if route.path == "/detail":
+                if route.path in ("/stock-detail", "/detail"):
                     params = parse_qs(route.query)
                     symbol, requested = params.get("symbol", [""])[0], params.get("day", [""])[0]
                     excluded = read_excluded_codes(EXCLUDED_STOCKS)
@@ -253,22 +322,60 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                 return self.out({"error": "只接受工作台内操作"}, status=403)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                maximum = 20_000 if self.path == "/catalyst-personal" else 4096
+                maximum = 20_000 if self.path in ("/custom-clusters", "/catalyst-personal") else 4096
                 if not 0 < length <= maximum:
                     raise ValueError
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
                     raise ValueError
+                if self.path == "/holdings":
+                    with closing(connect()) as db:
+                        try:
+                            now = dt.datetime.now(SHANGHAI)
+                            holdings.change(db,body,now)
+                            return self.out({"stocks":holdings.rows(db,now.date().isoformat()),"limit":holdings.LIMIT})
+                        except ValueError as error:
+                            return self.out({"error":str(error)},status=400)
+                if self.path == "/maintain":
+                    now = dt.datetime.now(SHANGHAI)
+                    if now.time() < dt.time(15):
+                        return self.out({"error":"北京时间 15:00 后可执行盘后维护"}, status=409)
+                    try:
+                        with database_lock(db_path, "maintain"), closing(connect()) as db:
+                            counts = maintain(db, now=now, scheduled_day=now.date().isoformat())
+                    except BlockingIOError:
+                        return self.out({"error":"维护正在进行"}, status=409)
+                    return self.out({"counts":counts, "storage":file_sizes(db_path)})
+                if self.path in ("/excluded-stocks","/custom-clusters"):
+                    with closing(connect()) as db:
+                        try:
+                            if self.path == "/excluded-stocks":
+                                return self.out(excluded_stocks(db, db_path, EXCLUDED_STOCKS, body))
+                            return self.out(custom_clusters(db, db_path, read_excluded_codes(EXCLUDED_STOCKS), body))
+                        except ValueError as error:
+                            return self.out({"error":str(error)}, status=400)
                 if self.path == "/refresh":
                     payload, status = refresh.start()
                     return self.out(payload, status=status)
+                if self.path in ("/attention-manual","/cluster-watch"):
+                    from market_ladder.review.attention import manual_entry
+                    from market_ladder.watch.adjustments import add_cluster_watch
+                    with closing(connect()) as db:
+                        try:
+                            if self.path == "/attention-manual":
+                                return self.out(manual_entry(db,body))
+                            return self.out(add_cluster_watch(db,read_excluded_codes(EXCLUDED_STOCKS),
+                                            body.get("day"),body.get("cluster"),body.get("code")))
+                        except ValueError as error:
+                            return self.out({"error":str(error)},status=400)
                 if self.path == "/limit-seat":
                     now = dt.datetime.now(SHANGHAI)
                     if body.get("day")!=now.date().isoformat() or not dt.time(9,25)<=now.time()<dt.time(15):
                         return self.out({"error":"临时席位仅在当日竞价及交易时段开放"},status=400)
                     with closing(connect()) as db:
                         try:
-                            result = radar_seats.adjust(db,body["day"],body.get("symbol"),body.get("action"),read_excluded_codes(EXCLUDED_STOCKS))
+                            result = radar_seats.adjust(db,body["day"],body.get("symbol"),body.get("action"),
+                                                        read_excluded_codes(EXCLUDED_STOCKS),group_key=body.get("cluster"))
                         except ValueError as error:
                             return self.out({"error":str(error)},status=400)
                     return self.out(result)
@@ -405,8 +512,10 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
     Thread(target=verify_ifind, name="ifind-auth", daemon=True).start()
     if auto_refresh:
         from market_ladder.limit.runner import supervise as supervise_radar
-        Thread(target=supervise_radar,args=(db_path,stop_schedule),name="radar-supervisor",daemon=True).start()
-        Thread(target=refresh.schedule, name="close-schedule", daemon=True).start()
+        server.radar_supervisor = Thread(target=supervise_radar,args=(db_path,stop_schedule),name="radar-supervisor",daemon=True)
+        server.radar_supervisor.start()
+        server.close_scheduler = Thread(target=refresh.schedule, name="close-schedule", daemon=True)
+        server.close_scheduler.start()
     if auto_catalyst:
         server.catalyst_scheduler = Thread(target=catalyst_schedule.serve, name="catalyst-schedule",
                                            args=(db_path, stop_schedule, lambda: read_excluded_codes(EXCLUDED_STOCKS), ifind.token),

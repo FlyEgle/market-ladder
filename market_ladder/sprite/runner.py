@@ -10,12 +10,15 @@ import shutil
 import sqlite3
 import subprocess
 import time
-from contextlib import suppress
+from contextlib import closing, suppress
 from queue import Empty, Queue
 from threading import Event, Thread
 from types import SimpleNamespace
 
 
+from market_ladder.core.locks import database_lock
+from market_ladder.watch import holdings
+from market_ladder.sprite.preopen import PreopenWarmup
 from market_ladder.core.settings import read_excluded_codes
 from market_ladder.core.time_utils import segment
 from market_ladder.paths import EXCLUDED_STOCKS
@@ -48,12 +51,14 @@ LOG = logging.getLogger("sprite")
 POOL_CHECK_SECONDS = 6
 
 
-def load_pool(db, day):
+def load_pool(db, day, *, with_holdings=True):
     excluded = read_excluded_codes(EXCLUDED_STOCKS)
     pool = read_pool(db, excluded, target=day.isoformat())
     if pool and len(pool["stocks"]) > WATCH_POOL_LIMIT:
         raise RuntimeError(f"观察池超过 {WATCH_POOL_LIMIT} 只监控上限，请先移出旧票")
     pool = extend_pool(db,pool,day.isoformat(),excluded)
+    if with_holdings:
+        pool = holdings.merge(db,pool,day)
     if not pool or not pool["stocks"]:
         raise RuntimeError(f"{day} 没有可监控的观察池")
     if len({row["symbol"] for row in pool["stocks"]}) != len(pool["stocks"]):
@@ -112,7 +117,7 @@ def display_rows(stocks, latest, ref, coverage, tape=None):
                      "lhb":stock.get("lhb"), "catalystReason":stock.get("catalystReason"),
                      "quote": ({"time": p.sample_time, "marketTime": p.timestamp, "price": p.price,
                                 "vwap": p.vwap, "amount": p.amount,
-                                "upper": p.upper, "source": p.source, "change": (p.price / anchor - 1) * 100}
+                                "upper": p.upper, "source": p.source, "change": (p.price / anchor - 1) * 100 if anchor else None}
                                if p else None)})
     return rows
 
@@ -125,13 +130,19 @@ def replace_subscriptions(stocks, latest, pool, feed, tape, sector_tape, worker)
         tape.builder.pop(symbol, None)
         tape.ticks.pop(symbol, None)
         tape.minutes.pop(symbol, None)
+        tape.holding_peaks.pop(symbol, None)
+        tape.holding_above.discard(symbol)
         tape.touched.discard(symbol)
         tape.opened.discard(symbol)
+    for symbol in stocks.keys() & updated.keys():
+        if stocks[symbol].get("holding") != updated[symbol].get("holding"):
+            tape.holding_peaks.pop(symbol,None)
+            tape.holding_above.discard(symbol)
     stocks.clear()
     stocks.update(updated)
     feed.replace_stocks(pool["stocks"])
     tape.stocks = updated
-    sector_tape.groups = {group["key"]: group for group in pool["sectors"] if group["kind"] == "concept"}
+    sector_tape.groups = SectorTape.tracked_groups(pool["sectors"])
     for key, hits in tuple(sector_tape.hits.items()):
         if key not in sector_tape.groups:
             del sector_tape.hits[key]
@@ -189,7 +200,22 @@ def run(db, args, pool, *, view):
     revision = pool_revision(pool)
     def prepare_history(symbols):
         try:
-            warm_references(args, symbols, reference_updates, stop_setup)
+            try:
+                with database_lock(args.db, "minute-history"):
+                    if stop_setup.is_set():
+                        return
+                    warm_references(args, symbols, reference_updates, stop_setup)
+            except BlockingIOError:
+                # A late pre-open job may still be collecting. Publish existing slots immediately.
+                with closing(open_store(args.db)) as local:
+                    reference_updates.put(references(local, symbols, day))
+                while not stop_setup.wait(.25):
+                    try:
+                        with database_lock(args.db, "minute-history"):
+                            warm_references(args, symbols, reference_updates, stop_setup)
+                        break
+                    except BlockingIOError:
+                        continue
         except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
             LOG.warning("分钟基准预热暂不可用：%s", type(error).__name__)
 
@@ -276,10 +302,11 @@ def run(db, args, pool, *, view):
                 pending_history.clear()
                 history_task.start()
             if auction is None and dt.time(9,25,10)<=wall<dt.time(9,30):
-                captured = classify_auction(pool["stocks"],feed.auction(),args.day.strftime("%Y%m%d"))
+                auction_stocks = [r for r in stocks.values() if not r.get("holdingOnly")]
+                captured = classify_auction(auction_stocks,feed.auction(),args.day.strftime("%Y%m%d")) if auction_stocks else []
                 auction_samples.update((row["symbol"],row) for row in captured)
-                if len(auction_samples)==len(stocks) or (wall>=dt.time(9,25,25) and auction_samples) or wall>=dt.time(9,29,48):
-                    auction={"day":day,"captured":now.isoformat(timespec="seconds"),"expected":len(stocks),
+                if auction_stocks and (len(auction_samples)==len(auction_stocks) or (wall>=dt.time(9,25,25) and auction_samples) or wall>=dt.time(9,29,48)):
+                    auction={"day":day,"captured":now.isoformat(timespec="seconds"),"expected":len(auction_stocks),
                              "rows":sorted(auction_samples.values(),key=lambda row:(row["label"]=="观察",-abs(row["gap"]),row["code"]))}
                     with db:
                         saved = db.execute("INSERT OR IGNORE INTO sprite_auction VALUES(?,?)",
@@ -311,10 +338,12 @@ def run(db, args, pool, *, view):
                         write_bars(db, point.symbol, 1, [(day, bar)])
                     for event in candidates:
                         index = index_tape.state
-                        if index.get("resonant") and abs(index["time"]-event["time"])<=12:
+                        if not event.get("holdingRisk") and event["kind"] != "回封跌停警示" and index.get("resonant") and abs(index["time"]-event["time"])<=12:
                             event["indexResonance"]=True
                         if write_event(db, day, event):
                             new.append(event)
+                            if event.get("holdingRisk") or stocks[point.symbol].get("radarFloor"):
+                                continue
                             for pulse in sector_tape.ingest(event):
                                 if write_event(db,day,pulse):
                                     new.append(pulse)
@@ -343,6 +372,9 @@ def run(db, args, pool, *, view):
             time.sleep(max(0,next_poll-time.monotonic()))
     finally:
         stop_setup.set()
+        for task in (history_task, probe):
+            if task is not None and task.is_alive():
+                task.join(timeout=5)
         feed.close()
         with suppress(Exception):
             prepared.get_nowait().close()
@@ -365,51 +397,59 @@ def start_monitor(db, args, pool, view):
 
 
 def supervise(db, args, view, pinned_day):
+    preopen = PreopenWarmup()
     finished = None
     idle_sender = None
     snapshot_key = None
     retry_day = None
     retry_at = 0
     retry_delay = 5
-    while True:
-        now = dt.datetime.now(SHANGHAI)
-        active_day = pinned_day or now.date()
-        if retry_day != active_day:
-            retry_day, retry_at, retry_delay = active_day, 0, 5
-        if time.monotonic() < retry_at:
-            time.sleep(3)
-            continue
-        try:
+    try:
+        while True:
+            now = dt.datetime.now(SHANGHAI)
+            active_day = pinned_day or now.date()
+            if retry_day != active_day:
+                retry_day, retry_at, retry_delay = active_day, 0, 5
+            if time.monotonic() < retry_at:
+                time.sleep(3)
+                continue
             try:
-                pool = load_pool(db, active_day)
-            except RuntimeError:
-                pool = None
-            radar_only = (args.command=="run" and not pool and active_day==now.date()
-                          and dt.time(9,25)<=now.time()<dt.time(15,5))
-            if radar_only and idle_sender is None:
-                def destination():
-                    return configuration(args.db) if sending_enabled(args.db,default=args.send) else (None,"")
-                idle_sender = AlertWorker(args.db,active_day.isoformat(),[],channel=destination)
-            elif not radar_only and idle_sender is not None:
-                idle_sender.close()
-                idle_sender = None
-            key = (active_day, pool_revision(pool))
-            if snapshot_key != key:
-                phase = "等待监控时段" if pool else "等待今日观察池"
-                if args.command == "serve" or active_day != now.date() or now.time() >= dt.time(15, 5):
-                    phase = "离线回看" if pool else phase
-                view[0] = current_view(db, pool, active_day.isoformat(), phase)
-                snapshot_key = key
-            if (args.command == "run" and pool and active_day == now.date() and finished != active_day
-                    and dt.time(9,20) <= now.time() < dt.time(15,5)):
-                if start_monitor(db, SimpleNamespace(**{**vars(args), "day": active_day}), pool, view) is False:
-                    snapshot_key = None
-                    continue
-                view[0] = {**view[0], "phase": "已结束监控", "fresh": 0}
-                finished = active_day
-        except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
-            retry_at = time.monotonic() + retry_delay
-            LOG.warning("监控暂不可用，%s 秒后重试：%s", retry_delay, type(error).__name__)
-            view[0] = {**view[0], "phase": "监控等待重试", "fresh": 0}
-            retry_delay = min(60, retry_delay * 2)
-        time.sleep(3)
+                try:
+                    pool = load_pool(db, active_day)
+                except RuntimeError:
+                    pool = None
+                radar_only = (args.command=="run" and not pool and active_day==now.date()
+                              and dt.time(9,25)<=now.time()<dt.time(15,5))
+                if radar_only and idle_sender is None:
+                    def destination():
+                        return configuration(args.db) if sending_enabled(args.db,default=args.send) else (None,"")
+                    idle_sender = AlertWorker(args.db,active_day.isoformat(),[],channel=destination)
+                elif not radar_only and idle_sender is not None:
+                    idle_sender.close()
+                    idle_sender = None
+                key = (active_day, pool_revision(pool))
+                warmed = preopen.poll(args, now, pool)
+                if warmed or snapshot_key != key:
+                    phase = "等待监控时段" if pool else "等待今日观察池"
+                    if args.command == "serve" or active_day != now.date():
+                        phase = "离线回看" if pool else phase
+                    elif now.time() >= dt.time(15, 5):
+                        phase = "收盘回看"
+                    view[0] = current_view(db, pool, active_day.isoformat(), phase)
+                    snapshot_key = key
+                if (args.command == "run" and pool and active_day == now.date() and finished != active_day
+                        and dt.time(9,20) <= now.time() < dt.time(15,5)):
+                    if start_monitor(db, SimpleNamespace(**{**vars(args), "day": active_day}), pool, view) is False:
+                        snapshot_key = None
+                        continue
+                    view[0] = {**view[0], "phase": "已结束监控", "fresh": 0}
+                    finished = active_day
+            except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
+                retry_at = time.monotonic() + retry_delay
+                LOG.warning("监控暂不可用，%s 秒后重试：%s", retry_delay, type(error).__name__)
+                view[0] = {**view[0], "phase": "监控等待重试", "fresh": 0}
+                retry_delay = min(60, retry_delay * 2)
+            time.sleep(3)
+    finally:
+        if idle_sender is not None:
+            idle_sender.close()

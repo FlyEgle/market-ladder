@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import base64
+import datetime as dt
 import hashlib
 import hmac
 import json
@@ -17,6 +18,7 @@ from market_ladder.core.settings import read_settings
 
 LOG = logging.getLogger("notify")
 WEBHOOK_PATH = re.compile(r"/open-apis/bot/v2/hook/[A-Za-z0-9_-]+")
+LINKED_GROUP_CONFIG = "feishu.sprite-group.local.json"
 
 
 def configuration(db_path):
@@ -62,7 +64,7 @@ def cards(session, pool, delivered):
     if not session["stocks"] or (provisional and not (pool or {}).get("stocks")):
         return
     key = ("dragon-digest-initial:" if provisional else "dragon-digest:") + day
-    if key in delivered:
+    if key in delivered or (provisional and "dragon-digest:" + day in delivered):
         return
     groups = [item for item in session["groups"] if item.get("pure")]
     groups.sort(key=lambda row: (-row["effective"], -(row.get("ratio") or 0), -row["height"], row["name"]))
@@ -82,7 +84,7 @@ def cards(session, pool, delivered):
                 f"深成指 {format_number(index.get('change'), '%')} · {turnover_label} {amount(pulse.get('amount'))} · 量能 {delta} · 昨涨停溢价 {premium}\n"
                 f"{safe(pulse.get('position'))}", "\n".join(lines)]
     if pool:
-        title = f"**次日四维观察池 · {pool['targetDate']} · {len(pool['stocks'])} 只**"
+        title = f"**次日观察池 · {pool['targetDate']} · {len(pool['stocks'])} 只**"
         output = [title]
         for role in pool.get("roles", ("前排龙头", "容量核心", "强势跟踪")):
             members = [f"{safe(stock['name'])} {stock['code']}" + (f"（{safe(stock['advance'])}）" if stock.get("swapSurvivor") else "") for stock in pool["stocks"]
@@ -164,8 +166,55 @@ def push_summary(db, session, pool, dry_run=None, *, config=None):
             code = result.get("code", result.get("StatusCode"))
             if code != 0:
                 raise RuntimeError(f"飞书未确认卡片（业务状态 {code}）。")
-            db.executemany("INSERT OR IGNORE INTO delivery VALUES(?,?)", [(recipient, key) for key in keys])
-            db.commit()
+            with db:
+                db.executemany("INSERT OR IGNORE INTO delivery VALUES(?,?)", [(recipient, key) for key in keys])
+                if pool and "dragon-digest:" + session["date"] in keys:
+                    from market_ladder.sprite.pool_changes import remember_final
+                    remember_final(db, recipient, session["date"], pool)
             sent += 1
             time.sleep(.85)
         LOG.info("已发出 %s 张飞书卡片", sent)
+
+
+def linked_digest_route(path, day):
+    try:
+        with path.with_name(LINKED_GROUP_CONFIG).open(encoding="utf-8") as file:
+            settings = json.load(file)
+    except FileNotFoundError:
+        return None
+    if not isinstance(settings, dict):
+        raise ValueError("群配置格式无效")
+    start = settings.get("review_digests_from")
+    if start is None or dt.date.fromisoformat(day) < dt.date.fromisoformat(start):
+        return None
+    webhook, secret = settings.get("webhook"), settings.get("secret")
+    if not valid_webhook(webhook) or not isinstance(secret, str) or not secret:
+        raise ValueError("群机器人配置无效")
+    return webhook, secret
+
+
+def publish_digests(db, path, session, pool, dry_run=None):
+    """The archive lock serializes publishers. Each destination acknowledges its own edition."""
+    if dry_run:
+        return push_summary(db, session, pool, dry_run)
+    if not sending_enabled(path):
+        LOG.info("飞书实发已关闭")
+        return
+    primary = configuration(path)
+    routes = [("主机器人", primary)] if primary[0] else []
+    errors = []
+    try:
+        group = linked_digest_route(path, session["date"])
+        if group and group[0] != primary[0]:
+            routes.append(("短线精灵群", group))
+    except (OSError, TypeError, ValueError):
+        errors.append("短线精灵群配置无法读取或格式无效")
+    for label, config in routes:
+        try:
+            push_summary(db, session, pool, config=config)
+        except (RuntimeError, OSError, ValueError) as error:
+            errors.append(f"{label}：{error}")
+    if errors:
+        raise RuntimeError("；".join(errors))
+    if not routes:
+        LOG.info("未配置复盘摘要接收机器人")

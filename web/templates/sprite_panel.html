@@ -4,6 +4,17 @@
     <div><div id="sprite-health" class="sprite-health" aria-live="polite"></div><div id="sprite-index" class="sprite-index"></div><div id="sprite-delivery" class="sprite-index" aria-live="polite"></div></div></div>
 </div>
 <details id="sprite-issues" class="quality" hidden><summary>数据覆盖</summary><ul></ul></details>
+<section id="holding-panel" class="rotation-panel" aria-labelledby="holding-title">
+  <div class="panel-head"><h2 id="holding-title">我的持仓卖点风控</h2><span id="holding-count" class="panel-note"></span></div>
+  <form id="holding-form" class="holding-form">
+    <label>股票代码<input id="holding-code" required pattern="[0-9]{6}" maxlength="6" inputmode="numeric" placeholder="6 位代码"></label>
+    <label>成本价<input id="holding-cost" type="number" step="any" min="0" placeholder="选填"></label>
+    <label>止损价<input id="holding-stop" type="number" step="any" min="0" placeholder="选填"></label>
+    <label>备注<input id="holding-note" maxlength="240" placeholder="选填"></label>
+    <button class="reset action-primary">加入持仓监控</button><span id="holding-status" role="status"></span>
+  </form>
+  <div class="holding-table"><table><thead><tr><th>股票</th><th>最新价</th><th>持仓盈亏</th><th>距止损</th><th>VWAP</th><th>操作</th></tr></thead><tbody id="holding-list"></tbody></table></div>
+</section>
 <div class="sprite-layout">
   <section class="panel sprite-pool" aria-labelledby="sprite-pool-title">
     <div class="panel-head sprite-pool-head"><h2 id="sprite-pool-title">观察池</h2><span id="sprite-pool-count" class="panel-note"></span>

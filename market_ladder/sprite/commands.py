@@ -4,6 +4,8 @@ import argparse
 import datetime as dt
 import json
 import logging
+import signal
+import threading
 import webbrowser
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
@@ -11,10 +13,11 @@ from pathlib import Path
 from market_ladder.core.locks import database_lock
 from market_ladder.core.time_utils import SHANGHAI
 from market_ladder.paths import DATABASE
-from market_ladder.sprite.preparation import prepare
+from market_ladder.sprite.preparation import prepare, prepare_missing
 from market_ladder.sprite.replay import replay
 from market_ladder.sprite.runner import current_view, load_pool, start_monitor, supervise
 from market_ladder.sprite.store import open_store
+from market_ladder.sprite.group_delivery import linked_group
 from market_ladder.workbench.server import make_server
 
 LOG = logging.getLogger("sprite")
@@ -27,6 +30,7 @@ def main(argv):
     parser.add_argument("--day", type=dt.date.fromisoformat)
     parser.add_argument("--tdx", help="优先测速的通达信 IP:7709")
     parser.add_argument("--source", default="auto", choices=("auto", "tencent"))
+    parser.add_argument("--missing-only", action="store_true", help="仅补齐观察池缺少的盘前分钟基准")
     parser.add_argument("--five", action="store_true", help="同时采集回放用的 BaoStock 5 分钟 K 线")
     parser.add_argument("--replay-history", action="store_true", help="扩大通达信翻页范围以覆盖 1 分钟回放")
     parser.add_argument("--seconds", type=int, help="分钟行情联调的运行时长（秒）")
@@ -36,6 +40,8 @@ def main(argv):
     parser.add_argument("--catalyst-shadow", action="store_true", help="serve 模式仅运行盘前影子池和本地页面")
     parser.add_argument("--output", type=Path, help="保存实测、回放或卡片结果")
     args = parser.parse_args(argv)
+    if args.missing_only and args.command != "prepare":
+        parser.error("--missing-only 仅适用于 prepare")
     pinned_day = args.day
     args.day = pinned_day or dt.datetime.now(SHANGHAI).date()
     if args.catalyst_shadow and (args.command != "serve" or not args.port or pinned_day is not None or args.seconds):
@@ -51,9 +57,15 @@ def main(argv):
             except RuntimeError:
                 pass
         else:
-            pool = load_pool(db, args.day)
+            pool = load_pool(db, args.day, with_holdings=args.command != "replay")
         if args.command == "prepare":
-            prepare(db, args, [row["symbol"] for row in pool["stocks"]])
+            symbols = [row["symbol"] for row in pool["stocks"]]
+            with database_lock(args.db, "minute-history", blocking=True):
+                if args.missing_only:
+                    if not prepare_missing(db, args, symbols, source_day=pool["sourceDate"]):
+                        raise RuntimeError("部分盘前分钟基准仍待补齐")
+                else:
+                    prepare(db, args, symbols)
         elif args.command == "replay":
             replay(db, args, pool)
         elif args.command == "cards":
@@ -66,7 +78,7 @@ def main(argv):
                 print(data)
         else:
             launch_lock = "catalyst-view" if args.catalyst_shadow else "sprite"
-            with monitor_lock(args.db, launch_lock):
+            with terminate_as_interrupt(), monitor_lock(args.db, launch_lock), linked_group(args.db, enabled=args.command == "run"):
                 today = dt.datetime.now(SHANGHAI)
                 can_run = (args.command == "run" and pool is not None and today.date() == args.day
                            and today.time() < dt.time(15, 5))
@@ -93,8 +105,10 @@ def main(argv):
                         server.stop_schedule.set()
                         server.shutdown()
                         server.server_close()
-                        if hasattr(server, "catalyst_scheduler"):
-                            server.catalyst_scheduler.join(timeout=3)
+                        for name in ("catalyst_scheduler", "radar_supervisor", "close_scheduler"):
+                            task = getattr(server, name, None)
+                            if task is not None:
+                                task.join(timeout=7)
                         server.chart_executor.shutdown(wait=False, cancel_futures=True)
                         server.details_executor.shutdown(wait=False, cancel_futures=True)
                         server.demand_executor.shutdown(wait=False, cancel_futures=True)
@@ -108,3 +122,19 @@ def monitor_lock(path, purpose):
         except BlockingIOError:
             raise RuntimeError("短线精灵已在运行") from None
         yield
+
+@contextmanager
+def terminate_as_interrupt():
+    if threading.current_thread() is not threading.main_thread():
+        yield
+        return
+
+    def interrupt(_signum, _frame):
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        raise KeyboardInterrupt
+
+    previous = signal.signal(signal.SIGTERM, interrupt)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)

@@ -89,6 +89,32 @@ def prepare(db, args, symbols, *, report=True, stopped=None, on_fallback=None):
     return written
 
 
+def needs_history(ref, coverage, symbol):
+    minutes = ref.get(symbol, ({}, {}))[0]
+    return not minutes or (coverage[symbol]["fullDays"] < MIN_SAMPLES and not LIVE_SLOTS <= minutes.keys())
+
+
+def prepare_missing(db, args, symbols, *, source_day=None):
+    day = args.day.isoformat()
+    if source_day and source_day not in dates_before(db, day):
+        bs = bao_connection()
+        try:
+            archive_calendar(db, bs, (args.day - dt.timedelta(days=165)).isoformat(), day)
+        finally:
+            with suppress(Exception):
+                bs.logout()
+        if source_day not in dates_before(db, day):
+            raise RuntimeError("观察池对应的前一交易日尚未进入分钟基准日历")
+    refs, coverage = references(db, symbols, day)
+    missing = [s for s in symbols if needs_history(refs, coverage, s)]
+    if missing:
+        prepare(db, args, missing, report=False)
+        refs, coverage = references(db, missing, day)
+    remaining = sum(needs_history(refs, coverage, s) for s in missing)
+    LOG.info("盘前分钟基准 %s/%s；本次检查待补标的 %s 只", len(symbols)-remaining, len(symbols), len(missing))
+    return remaining == 0
+
+
 def warm_references(args, symbols, updates, stopped):
     """Publish computed references only from this worker's own minute writes."""
     with closing(open_store(args.db)) as local_db:
@@ -98,7 +124,7 @@ def warm_references(args, symbols, updates, stopped):
         attempted = {row[0] for row in local_db.execute(
             "SELECT symbol FROM sprite_warm_attempt WHERE day=?", (day,)).fetchall()}
         pending = [symbol for symbol in dict.fromkeys(symbols) if symbol not in attempted and
-                   (not ref.get(symbol, ({}, {}))[0] or coverage[symbol]["fullDays"] < MIN_SAMPLES)]
+                   needs_history(ref, coverage, symbol)]
         if pending and not stopped.is_set():
             LOG.info("自动预热 %s 只观察股", len(pending))
         for offset in range(0, len(pending), WARM_BATCH_SIZE):

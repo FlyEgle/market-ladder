@@ -22,7 +22,7 @@ LOG = logging.getLogger("research")
 INDEX = "sz399001"
 def matching_quotes(raw, universe, stamp):
     return {symbol: {field: str(row[field]) if row.get(field) is not None else None
-                     for field in ("close", "previous", "high", "upper", "lower", "amount", "turnover", "floatCap")}
+                     for field in ("close", "previous", "open", "high", "low", "upper", "lower", "amount", "turnover", "floatCap")}
             | {"name": row["name"]} for symbol, row in raw.items() if symbol in universe
             and row["stamp"][:8] == stamp.replace("-", "") and row["stamp"][8:] >= "150000"
             and row["close"] is not None and row["close"] > 0 and row["previous"] is not None and row["previous"] > 0
@@ -198,4 +198,25 @@ def enrich_review(db, session, bs, previous_reference, excluded_codes):
         session["issues"].append({"label":"沪深成交额缺少可比全市场样本，较前日变化暂缺", "count":None})
     session["sources"] = {**session["sources"], "seats":"adata 龙虎榜与活跃营业部名单",
                           "risk":"公司公告 / adata 通达信扫雷按日期核验"}
+    from market_ladder.review.attention import collect_attention
+    from market_ladder.review.rotation import attach_matrix, matrix_history, rotation
+    for field, label, calculate in (("clusterRotation","产业轮动",rotation),("marketAttention","注意力温度计",collect_attention)):
+        try:
+            if field == "clusterRotation":
+                historical = day < dt.datetime.now(SHANGHAI).date()
+                result = calculate(db, session, bs, excluded_codes, publish=False, historical=historical)
+                if historical:
+                    # A current local rule must neither create nor erase a historical custom basket.
+                    frozen = db.execute("SELECT payload FROM rotation_day WHERE day=? AND group_key LIKE 'custom:%'",
+                                        (session["date"],))
+                    custom = [json.loads(raw) for raw, in frozen]
+                    if custom:
+                        result["clusters"].extend(custom)
+                        attach_matrix(result, matrix_history(db, result["dates"]))
+                session[field] = result
+            else:
+                session[field] = calculate(db,session,bs)
+        except Exception as error:
+            LOG.warning("%s暂缺：%s",label,type(error).__name__)
+            session["issues"].append({"label":f"{label}暂缺（{type(error).__name__}）","count":None})
     return session

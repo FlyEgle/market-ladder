@@ -8,6 +8,7 @@ import sqlite3
 from contextlib import closing, nullcontext, suppress
 from pathlib import Path
 
+from market_ladder.core.retention import decode_archive
 from market_ladder.core.db import open_database
 from market_ladder.core.settings import read_excluded_codes
 from market_ladder.feeds.market import market_board, risky_name
@@ -43,7 +44,7 @@ def pool_quotes(session, quote_folder, provider):
 
 def main(argv):
     parser = argparse.ArgumentParser(prog="market_ladder", description=__doc__)
-    parser.add_argument("command", choices=("refresh", "backfill", "render", "details", "push", "watch", "watch-export", "seats-rebuild"))
+    parser.add_argument("command", choices=("refresh", "backfill", "rotation-backfill", "render", "details", "push", "watch", "watch-export", "seats-rebuild"))
     parser.add_argument("--db", type=Path, default=DATABASE)
     parser.add_argument("--output", type=Path, default=OFFLINE_PAGE)
     date_options = parser.add_mutually_exclusive_group()
@@ -67,7 +68,7 @@ def main(argv):
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
     excluded_codes = read_excluded_codes(EXCLUDED_STOCKS)
     args.db.parent.mkdir(parents=True, exist_ok=True)
-    writes_archive = args.command in ("refresh", "backfill", "watch", "push", "render", "seats-rebuild")
+    writes_archive = args.command in ("refresh", "backfill", "rotation-backfill", "watch", "push", "render", "seats-rebuild")
     try:
         with archive_lock(args.db) if writes_archive else nullcontext():
             detail_job = run_command(args, excluded_codes)
@@ -95,6 +96,12 @@ def run_command(args, excluded_codes):
     try:
         if args.command in ("refresh", "backfill", "seats-rebuild"):
             sync_aliases(db)
+        if args.command == "rotation-backfill":
+            from market_ladder.review.rotation_backfill import backfill
+            backfill(db, args.db.parent / "provider", excluded_codes,
+                     through=args.day.isoformat() if args.day else None)
+            render(db, args.output, excluded_codes)
+            return
         if args.command == "seats-rebuild":
             styles = alias_styles()
             with db:
@@ -115,7 +122,8 @@ def run_command(args, excluded_codes):
                             row["lhb"] = seats.get(row["code"], row.get("lhb"))
                         db.execute("UPDATE observation_pool SET payload=? WHERE source_day=?",
                                    (json.dumps(saved_pool, ensure_ascii=False), day))
-                    record_seats(db, day, public_seat_board(saved, excluded_codes))
+                    view = decode_archive(db, json.dumps(saved)) if saved.get("quotesCompacted") else saved
+                    record_seats(db, day, public_seat_board(view, excluded_codes))
             render(db, args.output, excluded_codes)
             return
         if args.command == "watch-export":
@@ -134,7 +142,7 @@ def run_command(args, excluded_codes):
                 record = db.execute("SELECT payload FROM session WHERE day=?", (args.day.isoformat(),)).fetchone()
             if record is None:
                 raise RuntimeError("请先生成对应交易日的涨停归档。")
-            session = json.loads(record[0])
+            session = decode_archive(db, record[0])
         pool = None
         if args.command in ("refresh", "watch"):
             report_refresh(args, "正在生成次日观察池")
@@ -161,6 +169,8 @@ def run_command(args, excluded_codes):
                 db.execute("INSERT INTO session VALUES(?,?) ON CONFLICT(day) DO UPDATE SET payload=excluded.payload",
                            (session["date"], json.dumps(session, ensure_ascii=False)))
                 if args.command in ("refresh", "backfill"):
+                    from market_ladder.review.rotation import publish_rotation
+                    publish_rotation(db, session, session.get("clusterRotation"))
                     update_archived_groups(db, session)
                     record_seats(db, session["date"], public_seat_board(session, excluded_codes))
                 if pool is not None:
@@ -172,22 +182,21 @@ def run_command(args, excluded_codes):
             report_refresh(args, f"已归档 {len(session['stocks'])} 只涨停股，正在发布看板与飞书摘要")
         delivery_error = None
         if args.command in ("refresh", "push") and not args.skip_push:
-            from market_ladder.sprite.feishu import configuration, push_summary, sending_enabled
+            from market_ladder.sprite.feishu import publish_digests
 
-            config = configuration(args.db) if not args.dry_run else (None, "")
-            if args.dry_run or (sending_enabled(args.db) and config[0]):
-                try:
-                    push_summary(db, public_session(session, excluded_codes),
-                                 read_pool(db, excluded_codes, source=session["date"]), args.dry_run, config=config)
-                except (RuntimeError, OSError, ValueError) as error:
-                    if args.command == "push":
-                        raise
-                    delivery_error = error
-                    LOG.warning("收盘归档已提交，飞书发送待处理：%s", error)
-            elif args.command == "push":
-                LOG.info("飞书实发关闭或未配置，使用 --dry-run 可生成预览")
+            try:
+                publish_digests(db, args.db, public_session(session, excluded_codes),
+                                read_pool(db, excluded_codes, source=session["date"]), args.dry_run)
+            except (RuntimeError, OSError, ValueError) as error:
+                if args.command == "push":
+                    raise
+                delivery_error = error
+                LOG.warning("收盘归档已提交，飞书发送待处理：%s", error)
         if args.command != "details":
             render(db, args.output, excluded_codes)
+        if args.command == "refresh" and not session.get("provisional"):
+            from market_ladder.core.retention import schedule
+            schedule(db, args.db, session["date"])
         if delivery_error:
             report_refresh(args, f"收盘数据已归档，飞书待处理：{delivery_error}")
             raise delivery_error

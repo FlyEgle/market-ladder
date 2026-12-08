@@ -12,7 +12,9 @@ from collections import defaultdict
 import requests
 
 from market_ladder.feeds.market import SHANGHAI
-from market_ladder.sprite.feishu import amount, card, retry_after, safe, signed, valid_webhook
+from market_ladder.limit.hours import continuous
+from market_ladder.sprite.feishu import amount, card, safe, valid_webhook
+from market_ladder.sprite.receipts import begin_attempt, finish_attempt, post_card
 from market_ladder.sprite.resonance import RESONANCE
 from market_ladder.sprite.store import open_store
 
@@ -22,6 +24,20 @@ MAX_ATTEMPTS = 4
 
 
 def event_cards(events, stocks):
+    risks = defaultdict(list)
+    for event in events:
+        if event.get("holdingRisk") and event.get("symbol") in stocks:
+            risks[event["symbol"]].append(event)
+    for symbol, rows in risks.items():
+        stock = stocks[symbol]
+        keys = sorted((symbol,r["kind"],r["time"]) for r in rows)
+        lines = []
+        for r in rows:
+            clock = dt.datetime.fromtimestamp(r["time"],SHANGHAI).strftime("%H:%M:%S")
+            lines.append(f"{clock} · {r['kind']} · 最新 {r['price']:.2f} · VWAP {r['vwap']:.2f} · 距日高 {r['drawdown']:.2f}%")
+        yield "holding:"+hashlib.sha256(json.dumps(keys).encode()).hexdigest(), card(
+            f"⚠️ 持仓风控 · {safe(stock['name'])} {stock['code']}", ["\n".join(lines)], color="orange")
+    events = [e for e in events if not e.get("holdingRisk")]
     covered = set()
     radar = [line for event in events if event.get("kind")=="涨停雷达摘要" for line in event["lines"]]
     for i in range(0,len(radar),12):
@@ -50,7 +66,8 @@ def event_cards(events, stocks):
             clock = dt.datetime.fromtimestamp(row["time"], SHANGHAI).strftime("%H:%M:%S")
             tag = " · 🔥深成指共振" if row.get("indexResonance") else ""
             stage = " · " + safe(row["stage"]) if row.get("stage") else ""
-            lines.append(f"{clock} · {row['kind']}{stage}{tag} · {row['gain']:+.2f}% · {row['multiple']:.2f}×")
+            multiple = f" · {row['multiple']:.2f}×" if row.get("multiple") is not None else ""
+            lines.append(f"{clock} · {row['kind']}{stage}{tag} · {row['gain']:+.2f}%{multiple}")
             lines.append(f"成交 {amount(row['amount'])} · 最新 {row['price']:.2f} · VWAP {row['vwap']:.2f} · {safe(row['source'])}")
             keys.append((symbol,row["kind"],row["time"]))
         key = hashlib.sha256(json.dumps(sorted(keys)).encode()).hexdigest()
@@ -132,20 +149,30 @@ class AlertWorker:
         if not first or first[0] + wait > now:
             return
         start = first[0]
-        rows = db.execute("SELECT id,payload FROM sprite_alert_jobs WHERE day=? AND priority=? AND stamp<? ORDER BY stamp,id",
+        rows = db.execute("SELECT id,stamp,payload FROM sprite_alert_jobs WHERE day=? AND priority=? AND stamp<? ORDER BY stamp,id",
                           (self.day, priority, start + wait)).fetchall()
-        events = [event for _, raw in rows for event in json.loads(raw)]
+        events = []
+        radar_stamp = None
+        for _, stamp, raw in rows:
+            for event in json.loads(raw):
+                if event.get("kind") == "涨停雷达摘要":
+                    if not continuous(stamp):
+                        continue
+                    if radar_stamp is None:
+                        radar_stamp = stamp
+                events.append(event)
         webhook, _ = self.destination()
         recipient = hashlib.sha256(webhook.encode()).hexdigest() if webhook else None
         with db:
             for card_id, payload in event_cards(events, self.stocks):
-                state = "expired" if now - start >= ALERT_LIFETIME else "pending" if recipient else "preview"
+                stamp = radar_stamp if card_id.startswith("limit:") and radar_stamp is not None else start
+                state = "expired" if now - stamp >= ALERT_LIFETIME else "pending" if recipient else "preview"
                 created = db.execute("INSERT OR IGNORE INTO sprite_cards VALUES(?,?,?,?,?)",
-                                     (self.day, card_id, start, json.dumps(payload, ensure_ascii=False), state))
+                                     (self.day, card_id, stamp, json.dumps(payload, ensure_ascii=False), state))
                 if state == "pending" and created.rowcount:
                     db.execute("INSERT INTO sprite_card_delivery(day,id,recipient,due,priority) VALUES(?,?,?,?,?)",
                                (self.day, card_id, recipient, now, priority))
-            db.executemany("DELETE FROM sprite_alert_jobs WHERE id=?", ((key,) for key, _ in rows))
+            db.executemany("DELETE FROM sprite_alert_jobs WHERE id=?", ((key,) for key, _, _ in rows))
 
     def deliver_next(self, http, db, now):
         with db:
@@ -154,25 +181,38 @@ class AlertWorker:
         webhook, secret = self.destination()
         if not webhook:
             return None
-        row = db.execute("""SELECT c.id,c.payload,q.recipient,q.attempts FROM sprite_cards AS c
+        row = db.execute("""SELECT c.id,c.payload,q.recipient,q.attempts,c.stamp FROM sprite_cards AS c
             JOIN sprite_card_delivery AS q USING(day,id) WHERE c.day=? AND c.state='pending' AND q.due<=?
             ORDER BY q.priority DESC,q.due,c.stamp,c.id LIMIT 1""", (self.day, now)).fetchone()
         if row is None:
             return None
-        card_id, raw, recipient, attempts = row
+        card_id, raw, recipient, attempts, stamp = row
+        if card_id.startswith("limit:") and not continuous(stamp):
+            with db:
+                db.execute("UPDATE sprite_cards SET state='expired' WHERE day=? AND id=? AND state='pending'", (self.day, card_id))
+            return None
         if hashlib.sha256(webhook.encode()).hexdigest() != recipient:
             with db:
-                db.execute("UPDATE sprite_cards SET state='destination_changed' WHERE day=? AND id=?", (self.day, card_id))
+                db.execute("UPDATE sprite_cards SET state='destination_changed' WHERE day=? AND id=? AND state='pending'", (self.day, card_id))
             return None
+        key = (self.day, card_id, "primary", recipient, attempts + 1)
         with db:
-            db.execute("UPDATE sprite_cards SET state='sending' WHERE day=? AND id=?", (self.day, card_id))
-        state, backoff = self.post(http, json.loads(raw), webhook, secret)
-        attempts += 1
+            claimed = db.execute("""UPDATE sprite_cards SET state='sending'
+                WHERE day=? AND id=? AND state='pending' AND EXISTS (
+                SELECT 1 FROM sprite_card_delivery WHERE day=? AND id=? AND attempts=? AND due<=?)""",
+                (self.day, card_id, self.day, card_id, attempts, now))
+            if not claimed.rowcount:
+                return None
+            db.execute("UPDATE sprite_card_delivery SET attempts=attempts+1 WHERE day=? AND id=?", (self.day, card_id))
+            begin_attempt(db, key, now)
+        audit = {}
+        state, backoff = self.post(http, json.loads(raw), webhook, secret, audit=audit)
         with db:
+            finish_attempt(db, key, audit)
             if state == "retry":
-                db.execute("UPDATE sprite_card_delivery SET due=?,attempts=? WHERE day=? AND id=?",
-                           (time.time() + backoff, attempts, self.day, card_id))
-                state = "pending" if attempts < MAX_ATTEMPTS else "retry_exhausted"
+                db.execute("UPDATE sprite_card_delivery SET due=? WHERE day=? AND id=?",
+                           (time.time() + backoff, self.day, card_id))
+                state = "pending" if attempts + 1 < MAX_ATTEMPTS else "retry_exhausted"
             db.execute("UPDATE sprite_cards SET state=? WHERE day=? AND id=?", (state, self.day, card_id))
         return backoff
 
@@ -183,27 +223,4 @@ class AlertWorker:
         except (OSError, ValueError, TypeError):
             return None, ""
 
-    def post(self, http, payload, webhook, secret):
-        body = json.dumps(signed(payload, secret), ensure_ascii=False).encode()
-        if len(body) > 19_000:
-            return "oversize", 0
-        try:
-            response = http.post(webhook, data=body, headers={"Content-Type": "application/json"},
-                                 timeout=(3, 6), allow_redirects=False)
-            if response.status_code == 429:
-                return "retry", retry_after(response)
-            if 400 <= response.status_code < 500:
-                return "rejected", 3
-            response.raise_for_status()
-            result = response.json()
-            if result.get("code", result.get("StatusCode")) != 0:
-                LOG.warning("飞书未确认卡片，请查看本地发送状态")
-                return "rejected", 3
-            return "sent", 0
-        except requests.ConnectTimeout:
-            return "retry", 10
-        except (requests.RequestException, ValueError, AttributeError):
-            # A request may already have reached Feishu. Leave the receipt
-            # uncertain instead of replaying it and risking a duplicate.
-            LOG.warning("飞书发送结果未知")
-            return "unconfirmed", 4
+    post = staticmethod(post_card)

@@ -102,6 +102,36 @@ test('radar highlights the relevant sentiment cards and clears warnings on recov
   assert.doesNotMatch($('kpis').innerHTML,/limit-warning|class="up"|class="down"/);
 });
 
+test('floor tape shows turnover, failure warning and risk-gated seats', () => {
+  const {run,$,env}=load('overview.js','limit-radar.js');
+  env.frame={seatsOpen:true,metrics:{floorFailed:2,floorUnsealed:1},floors:[
+    {symbol:'sh600001',name:'示例',labels:['原5板'],concepts:['信创'],riskBlocked:true,state:'回封跌停',
+     amount60:17000000,rebound:0,aboveVwap:false},
+    {symbol:'sh688001',name:'科创示例',labels:['容量Top100'],concepts:[],state:'撬板转强',aboveVwap:true}]};
+  run('renderFloorPanel(frame,true);renderLimitMetrics(frame)');
+  const html=$('limit-floor-events').innerHTML;
+  assert.match(html,/原5板.*基本面排雷/);
+  assert.match(html,/sh600001" data-action="add" disabled/);
+  assert.match(html,/sh688001" data-action="add">加入临时席位/);
+  assert.match(html,/data-radar-stock="sh688001"/);
+  assert.match(html,/站上VWAP/);
+  assert.match($('kpis').innerHTML,/撬板稳住 1 · 回封埋人 2/);
+  assert.match($('kpis').innerHTML,/回封偏多/);
+});
+
+test('floor watch displays all-name count and separate live queue values', () => {
+  const {run,$,env}=load('limit-radar.js');
+  env.frame={metrics:{floorWatchCount:12},floorWatch:[{symbol:'sh600001',name:'样例',labels:['原5板'],
+    concepts:['信创'],sell_seal_now:80250000,sell_seal_peak:114000000,amount60:15000000,updated:1800000000,riskBlocked:true}]};
+  run('renderFloorPanel(frame,true)');
+  assert.match($('limit-floor-watch-title').textContent,/高辨识度封死 12 只.*展示 1 只/);
+  const list=$('limit-floor-watch-rows').innerHTML;
+  assert.match(list,/封单 80250000 \/ 峰 114000000/);
+  assert.match(list,/基本面排雷/);
+  assert.doesNotMatch(list,/data-limit-seat/);
+  assert.doesNotMatch($('limit-floor-events').innerHTML,/原5板/);
+});
+
 test('radar slows closed reports at the Shanghai cutoff and refreshes newly archived strengths', async () => {
   const {run,env,timers}=load('limit-radar.js');
   const closed={date:'2026-12-04',closePools:{sealed:true}};
@@ -712,6 +742,10 @@ test('sprite defaults to distinct stocks, prioritizes catalyst names, and offers
   run("wb.sprite={...sample,mode:'live',phase:'监控中'}; paintTapeLists()");
   assert.equal($('workbench-mode').textContent,'实盘监控中');
   assert.match(panels['sprite-stocks'],/60 秒积累中/);
+  run("wb.sprite.phase='收盘回看'; paintTapeLists()");
+  assert.equal($('workbench-mode').textContent,'服务在线 · 收盘回看');
+  assert.doesNotMatch(panels['sprite-stocks'],/60 秒积累中/);
+  assert.doesNotMatch($('sprite-health').textContent,/有效报价 0\//);
   env.served=true;
   run("wb.page='review';paintRefreshButton('idle');paintWorkbenchMode(wb.sprite)");
   assert.equal($('workbench-refresh').textContent,'刷新收盘归档');
@@ -960,4 +994,346 @@ test('joining today watch reports progress on that row then displays the server 
   assert.ok(controls.every(control=>!control.disabled));
   assert.equal(status.textContent,'已入今日盯盘');
   assert.match($('personal-saved').innerHTML,/已入今日盯盘.*已排入 2026-12-07 催化池/);
+});
+
+test('rotation matrix distinguishes zero from missing history and submits a dated core basket', async () => {
+  const {run,$,env}=load('watch.js');
+  const pool={targetDate:'2026-12-08',stocks:[],roles:[],sectors:[],issues:[]};
+  const group={key:'concept:测试',name:'测试',state:'潜伏异动',
+    history:[{day:'2026-12-07',excess:0,relVolRatio:1.25,ma20Breadth:.6}],
+    members:[{symbol:'sh600001',code:'600001',name:'样本',change:3,volRatio:1.5,aboveMA20:true}]};
+  const session={date:'2026-12-07',observation:pool,clusterRotation:{dates:['2026-12-04','2026-12-07'],clusters:[group]}};
+  env.selected=()=>session; env.served=true;
+  $('rotation-panel').open=true;
+  $('watch-sectors').contains=()=>false;
+  $('watch-issues').querySelector=()=>new Element();
+  run('renderRotation(selected())');
+  assert.match($('rotation-matrix').innerHTML,/class="missing">·/);
+  assert.match($('rotation-matrix').innerHTML,/>0.00%/);
+  session.clusterRotation.archivedDates=['2026-12-07'];
+  run('renderRotation(selected())');
+  assert.match($('rotation-summary').textContent,/1 \/ 2 个交易日（12-04 缺当日板块归档）/);
+  assert.doesNotMatch($('rotation-matrix').innerHTML,/>12-04</);
+  $('rotation-show-gaps').checked=true; $('rotation-show-gaps').listeners.change();
+  assert.match($('rotation-matrix').innerHTML,/>12-04</);
+  assert.match($('rotation-matrix').innerHTML,/title="缺少当日板块归档" class="missing">·/);
+  assert.match($('rotation-summary').textContent,/1 \/ 2 个交易日/);
+  assert.match($('rotation-matrix').innerHTML,/>0.00%/);
+  $('rotation-metric').value='relVolRatio'; $('rotation-metric').listeners.change();
+  assert.match($('rotation-matrix').innerHTML,/1.25×/);
+  $('rotation-matrix').listeners.click({target:{closest:()=>({dataset:{rotationGroup:group.key}})}});
+  assert.match($('rotation-members').innerHTML,/前 3 只加入次日观察池.*样本.*600001/s);
+  const calls=[];
+  env.workbenchRequest=async (url,body)=>{calls.push([url,{...body}]);return pool};
+  await run("addRotationStocks('600001')");
+  await run("addRotationStocks('')");
+  assert.deepEqual(calls,[['/cluster-watch',{day:pool.targetDate,cluster:group.key,code:'600001'}],
+    ['/cluster-watch',{day:pool.targetDate,cluster:group.key}]]);
+  assert.equal($('rotation-status').textContent,'已更新次日观察池');
+  env.served=false; run('renderRotation(selected())');
+  assert.doesNotMatch($('rotation-members').innerHTML,/data-rotation-add/);
+});
+
+test('attention strip shows sample counts and saves optional weekly inputs independently',async () => {
+  const {run,$,env}=load('review.js');
+  const session={date:'2026-12-07',marketAttention:{status:'沉淀中',hotDays:1,amount_pct250:.09,median_turnover:1.84}};
+  env.selected=()=>session;env.data=[session];env.served=true;
+  run('renderAttention(selected())');
+  assert.match($('attention-metrics').innerHTML,/9.0%.*1.84%.*1 个交易日/s);
+  assert.equal($('attention-state').textContent,'沉淀中');
+  $('attention-wechat').value='0'; $('attention-note').value='周度观察';
+  let posted;
+  env.workbenchRequest=async(url,body)=>{posted=[url,{...body}];return {...session.marketAttention,day:body.day,latestWechat:0,wechatWeeks:1}};
+  await $('attention-form').listeners.submit({preventDefault(){}});
+  assert.deepEqual(posted,['/attention-manual',{day:session.date,wechat_index:0,note:'周度观察'}]);
+  assert.match($('attention-metrics').innerHTML,/1 \/ 8 周/);
+  assert.match($('attention-message').textContent,/已记录 2026-12-07/);
+});
+
+test('live basket preserves yesterday status and adds a member under the live trading date',async () => {
+  const {run,$,env}=load('limit-radar.js');
+  env.selected=()=>({date:'2026-12-04'});
+  env.liveLimits={date:'2026-12-07',seatsOpen:true,liveSectors:[{key:'concept:测试',name:'测试板块',excess:2.3,
+    previousState:'潜伏异动',liveVolRatio:1.45,members:[{symbol:'sh600001',name:'样本',change:3}]}]};
+  run("renderLimitPanel(liveLimits,true);syncLimitRadar=()=>{}");
+  assert.match($('limit-rotation').innerHTML,/测试板块.*1.45×.*昨日潜伏异动.*样本.*加入临时席位/s);
+  let sent;env.workbenchRequest=async(url,body)=>{sent=[url,{...body}];return {message:'已入席位'}};
+  const button={dataset:{limitSeat:'sh600001',action:'add',basket:'concept:测试'}};
+  await $('limit-panel').listeners.click({target:{closest:()=>button},stopPropagation(){}});
+  assert.deepEqual(sent,['/limit-seat',{day:env.liveLimits.date,symbol:'sh600001',action:'add',cluster:'concept:测试'}]);
+  assert.equal($('limit-action-status').textContent,'已入席位');
+  env.liveLimits.status='收盘核验';delete env.liveLimits.liveSectors;
+  run('renderLimitPanel(liveLimits,true)');
+  assert.match($('limit-rotation').innerHTML,/已收盘.*下一交易日 09:35/);
+  assert.doesNotMatch($('limit-rotation').innerHTML,/等待覆盖/);
+});
+
+test('matrix and radar clean only industry labels and preserve the raw basket key for actions', () => {
+  const {run,$,env}=load('watch.js','limit-radar.js');
+  const group={key:'industry:C15酒、饮料',name:'C15酒、饮料',state:'承接确认',history:[],members:[]};
+  const concept={...group,key:'concept:C15概念',name:'C15概念'};
+  env.cleanIndustry=name=>name.replace(/^[A-Z]\d{2}\s*/,'');
+  env.session={date:'2026-12-07',clusterRotation:{dates:['2026-12-07'],clusters:[group,concept]}};
+  $('rotation-panel').open=true;
+  run("rotationView.day=session.date;rotationView.group=session.clusterRotation.clusters[0].key;renderRotation(session)");
+  assert.match($('rotation-matrix').innerHTML,/data-rotation-group="industry:C15酒、饮料"[^>]*>酒、饮料</);
+  assert.match($('rotation-matrix').innerHTML,/>C15概念</);
+  assert.match($('rotation-members').innerHTML,/<h3>酒、饮料 ·/);
+  env.frame={liveSectors:[{...group,previousState:group.state,liveVolRatio:.8,liveRelVolRatio:1.45,excess:3}]};
+  run('renderLimitPanel(frame,true)');
+  assert.match($('limit-rotation').innerHTML,/data-basket="industry:C15酒、饮料".*<summary>酒、饮料 ·.*相对放量 1.45×/);
+});
+
+test('cluster role and industry basket filters include a tagged technical stock exactly once', () => {
+  const {run,$,env}=load('watch.js','review.js');
+  const key='cluster:industry:C15酒', role='产业潜伏核心';
+  const stock=(code,name,primaryRole,tags)=>({symbol:'sh'+code,code,name,primaryRole,tags});
+  const pool={targetDate:'2026-12-08',issues:[],roles:['前排连板',role],stocks:[
+    stock('600001','原有技术股','前排连板',[{role:'前排连板',sector:'focus:x'},{role,sector:key}]),
+    stock('600002','矩阵扩展股',role,[{role,sector:key}]),
+    stock('600003','其他股票','前排连板',[{role:'前排连板',sector:'focus:x'}])],
+    sectors:[{key,kind:'cluster',name:'C15酒',codes:['sh600001','sh600002']}]};
+  env.session={date:'2026-12-07',observation:pool};env.selected=()=>env.session;
+  env.cleanIndustry=s=>s.replace(/^[A-Z]\d{2}/,'');
+  $('watch-sectors').contains=()=>false;
+  $('watch-issues').querySelector=()=>new Element();
+  run('renderWatch(session)');
+  assert.match($('watch-date').textContent,/产业潜伏核心 2 只/);
+  $('watch-roles').listeners.click({target:{closest:()=>({dataset:{watchRole:role}})}});
+  $('watch-sectors').listeners.click({target:{closest:()=>({dataset:{watchSector:key}})}});
+  assert.match($('watch-count').textContent,/2 \/ 3/);
+  assert.match($('watch-rows').innerHTML,/原有技术股.*前排连板.*矩阵扩展股/s);
+  assert.doesNotMatch($('watch-rows').innerHTML,/其他股票/);
+  assert.match($('watch-sectors').innerHTML,/title="酒">潜伏 · 酒</);
+});
+
+test('backdated attention edit reloads the viewed as-of date without applying future weekly values',async () => {
+  const {run,$,env}=load('review.js');
+  const before={date:'2026-12-01',marketAttention:{latestWechat:1}};
+  const edited={date:'2026-12-03'},current={date:'2026-12-07',marketAttention:{latestWechat:2}};
+  env.data=[before,edited,current];env.selected=()=>current;env.served=true;
+  run('renderAttention(selected())');
+  $('attention-day').value=edited.date;$('attention-wechat').value='123';
+  const requests=[];
+  env.workbenchRequest=async (url,body)=>{
+    requests.push(url);
+    return body ? {day:edited.date,latestWechat:123,wechatDay:edited.date,wechatWeeks:1}
+      : {day:current.date,latestWechat:456,wechatDay:'2026-12-04',wechatWeeks:2,amount_pct250:.81};
+  };
+  await $('attention-form').listeners.submit({preventDefault(){}});
+  assert.deepEqual(requests,['/attention-manual','/attention?day=2026-12-07']);
+  assert.equal(before.marketAttention.latestWechat,1);
+  assert.equal(edited.marketAttention.latestWechat,123);
+  assert.match($('attention-metrics').innerHTML,/81.0%.*456.*2026-12-04 · 2 \/ 8 周/s);
+});
+
+test('rotation focus orders confirmed baskets first, shows every focus row, and differentiates all three actions',()=>{
+  const {run,$,env}=load('watch.js');
+  const members=['600001','600002','600003'].map((code,i)=>({symbol:'sh'+code,code,name:'核心'+i,aboveMA20:i===1,change:i-1}));
+  const key='industry:C21家具',other='concept:别组';
+  const groups=Array.from({length:22},(_,i)=>({key:'concept:组'+i,name:'异动'+i,state:'潜伏异动',excess:99-i,members,history:[]}));
+  groups.push({key,name:'家具',state:'承接确认',excess:.2,members,history:[{day:'2026-12-07',excess:1.2}]},
+    {key:other,name:'静默',state:'观察',excess:999,members,history:[]});
+  const stocks=[{symbol:'sh600001',tags:[{sector:'cluster:'+key}]},{symbol:'sh600002',tags:[{sector:'cluster:'+other}]}];
+  env.session={date:'2026-12-07',clusterRotation:{dates:['2026-12-07'],clusters:groups},observation:{stocks}};
+  env.served=true;env.selected=()=>env.session;$('rotation-panel').open=true;
+  run('renderRotation(session)');
+  const html=$('rotation-matrix').innerHTML,cards=$('rotation-members').innerHTML;
+  assert.ok(html.indexOf(key)<html.indexOf('concept:组0'));
+  assert.match(html,/异动21/);assert.doesNotMatch(html,/静默/);
+  assert.match(html,/--cell-heat:/);assert.equal($('rotation-next').hidden,true);
+  assert.match(cards,/600001" disabled>已入本篮子/);
+  assert.match(cards,/600002" >已在观察池 · 关联本篮子/);
+  assert.match(cards,/600003" >加入次日观察池/);
+  for(const mode of ['承接确认','潜伏异动','全部']){
+    $('rotation-filters').listeners.click({target:{closest:()=>({dataset:{rotationMode:mode}})}});
+    assert.match($('rotation-filters').innerHTML,new RegExp('data-rotation-mode="'+mode+'" aria-pressed="true"'));
+    if(mode==='承接确认') assert.doesNotMatch($('rotation-matrix').innerHTML,/异动0/);
+    if(mode==='全部') assert.match($('rotation-matrix').innerHTML,/静默/);
+  }
+});
+
+test('watch sector counts follow role and leave zero-count chips available',()=>{
+  const {run,$,env}=load('watch.js','review.js');
+  const stock=(symbol,role,sector)=>({symbol,name:symbol,code:symbol.slice(2),primaryRole:role,tags:[{sector,role}]});
+  env.session={date:'2026-12-07',observation:{targetDate:'2026-12-08',issues:[],roles:['前排连板','产业潜伏核心'],
+    sectors:[{kind:'industry',key:'industry:酒',name:'酒',codes:['sh600001']},{kind:'cluster',key:'cluster:industry:酒',name:'酒',codes:['sh600002']}],
+    stocks:[stock('sh600001','前排连板','industry:酒'),stock('sh600002','产业潜伏核心','cluster:industry:酒')]}};
+  env.selected=()=>env.session;$('watch-sectors').contains=()=>false;$('watch-issues').querySelector=()=>new Element();
+  run('renderWatch(session)');$('watch-roles').listeners.click({target:{closest:()=>({dataset:{watchRole:'前排连板'}})}});
+  assert.match($('watch-sectors').innerHTML,/全部<\/strong><small>1 只入池/);
+  assert.match($('watch-sectors').innerHTML,/data-watch-sector="cluster:industry:酒" data-empty="true".*潜伏 · 酒.*0 入池/);
+});
+
+test('attention weekly history can edit and clear one field without submitting empty form',async()=>{
+  const {run,$,env}=load('review.js');
+  const record={day:'2026-12-04',wechat_index:80,douyin_index:30,note:'修正'};
+  const a={day:'2026-12-07',status:'冰点试错',hotDays:21,wechatWeeks:1,recentWechat:[record],amount_pct60:.12};
+  const session={date:a.day,marketAttention:a};env.selected=()=>session;env.data=[session];env.served=true;
+  $('attention-wechat').focus=()=>{}; run('renderAttention(selected())');
+  assert.equal($('attention-state').getAttribute('data-tone'),'warm');
+  assert.equal($('attention-save').disabled,true);
+  assert.match($('attention-metrics').innerHTML,/60日分位 12.0%/);
+  const calls=[];env.workbenchRequest=async(path,body)=>{calls.push(body); return body?{...record,wechat_index:null}:a};
+  await $('attention-form').listeners.submit({preventDefault(){}});assert.equal(calls.length,0);
+  $('attention-recent').listeners.click({target:{closest:()=>({dataset:{week:record.day}})}});
+  assert.equal($('attention-wechat').value,80);assert.equal($('attention-save').disabled,false);
+  await $('attention-clear-wechat').listeners.click();
+  assert.deepEqual({...calls[0]},{day:record.day,wechat_index:null});
+  assert.equal($('attention-douyin').value,30);
+});
+
+test('radar lists expand at whole-row boundaries and contract when counts drop',()=>{
+  const {run,$}=load('limit-radar.js');
+  run("radarListSize('limit-sectors',9)");
+  const more=$('limit-sectors-more');assert.equal(more.hidden,false);
+  more.listeners.click();assert.equal($('limit-sectors').getAttribute('data-expanded'),'true');
+  run("radarListSize('limit-sectors',3)");assert.equal(more.hidden,true);
+  assert.equal($('limit-sectors').getAttribute('data-expanded'),'false');
+});
+
+test('archive date switch caches sessions, ignores superseded responses and recovers from failures', async () => {
+  const {run,env,$}=load('overview.js');
+  Object.assign(env,{served:true,state:{day:'C'},expanded:new Set(),data:[{date:'C'},{date:'B',_stub:true},{date:'A',_stub:true}],
+    renderWatch:()=>{},renderResearch:()=>{},reviewing:()=>true,selected:()=>env.data.find(d=>d.date===env.state.day)});
+  run('overview=()=>{}; renderFilters=()=>{}');
+  const requests=[];
+  env.fetch=(url)=>new Promise(resolve=>requests.push({url,resolve}));
+  const b=run("selectArchiveDay('B')");
+  assert.equal($('trade-day').disabled,true);
+  const a=run("selectArchiveDay('A')");
+  requests[1].resolve({ok:true,json:async()=>({date:'A',stocks:[]})});
+  await a;
+  requests[0].resolve({ok:true,json:async()=>({date:'B',stocks:[]})});
+  await b;
+  assert.equal(env.state.day,'A');
+  assert.equal(env.data[1]._stub,true);
+  assert.equal($('trade-day').disabled,false);
+  await run("selectArchiveDay('C')");
+  await run("selectArchiveDay('A')");
+  assert.equal(requests.length,2);
+  const failure=run("selectArchiveDay('B')");
+  requests[2].resolve({ok:false});
+  await failure;
+  assert.equal($('trade-day').value,'A');
+  assert.match($('archive-load-status').textContent,/重新选择/);
+});
+
+test('packed current session restores all panels before first render and falls back on older browsers',async()=>{
+  const source=fs.readFileSync(path.join(__dirname,'..','web','scripts','hydrate-session.js'),'utf8');
+  const panels={clusterRotation:{name:'白酒概念'},capacity:[1,2]};
+  const zipped=require('node:zlib').gzipSync(JSON.stringify(panels)).toString('base64');
+  const latest={date:'2026-12-07',details:{}};
+  for(const supported of [true,false]){
+    const data=[{...latest,_panelsGzip:zipped}];
+    let fetched=0;
+    const context=vm.createContext({data,Uint8Array,atob,Blob,Response,URLSearchParams,
+      DecompressionStream:supported?DecompressionStream:undefined,fetch:async()=>{fetched++;return {ok:true,json:async()=>({...latest,...panels})}}});
+    await vm.runInContext('(async()=>{'+source+'})()',context);
+    assert.equal(JSON.stringify(data[0]),JSON.stringify({...latest,...panels}));
+    assert.equal(fetched,supported?0:1);
+  }
+});
+
+function extensionHarness(api) {
+  const fixture=load();
+  fixture.env.findElement=fixture.$;
+  fixture.env.api=api;
+  fixture.env.document.getElementById=()=>true;
+  const src=fs.readFileSync(path.join(__dirname,'../web/scripts/extensions.js'),'utf8');
+  fixture.run(src.replace('export async function mount','async function mount'));
+  return fixture;
+}
+test('strategy replay is fetched on expansion only, cached across tabs, and renders outstanding or insufficient coverage',async()=>{
+  const calls=[];
+  const {run,$}=extensionHarness(async route=>{
+    calls.push(route);
+    const later={return:null,excess:null,remaining:2,covered:0};
+    return {through:'2026-12-07',days:5,roles:[{role:'DS研判',samples:2,covered:2,winRate:50}],daily:[{day:'12-07',stocks:[{name:'自选股',symbol:'sz000001',limitUp:false}]}],
+      horizons:{1:{samples:1},3:{samples:0},5:{samples:0}},signals:[{day:'12-04',key:'industry:C15酒',name:'C15酒',members:[{name:'冻结甲',symbol:'sh600001'}],horizons:{1:{remaining:0,covered:1,return:null},3:later,5:later}}]};
+  });
+  assert.deepEqual(calls,[]);
+  await run("mount('watch',findElement,String,api,s=>s.replace(/^C15/,''))");
+  assert.match($('strategy-result').innerHTML,/日内可买收益/);
+  assert.match($('strategy-result').innerHTML,/开盘溢价/);
+  assert.match($('strategy-result').innerHTML,/DS研判/);
+  assert.match($('strategy-result').innerHTML,/自选股/);
+  $('strategy-result').onclick({target:{closest:()=>({dataset:{replayTab:'1'}})}});
+  assert.doesNotMatch($('strategy-result').innerHTML,/C15酒/);
+  for(const label of ['酒','冻结甲','待满 3 日','覆盖 1/1'])assert.ok($('strategy-result').innerHTML.includes(label));
+  await run("mount('watch',findElement,String,api)");
+  assert.deepEqual(calls,['/strategy-replay']);
+});
+test('system panel reflects the maintenance gate, lazy delivery receipts and filters either destination',async()=>{
+  const calls=[];
+  const health={radar:{status:'收盘核验'},sprite:{total:2,covered:2},catalyst:{},feishu:{group:{}},storage:{bytes:1024,walBytes:0,tables:{detail:{rows:2,days:1}}},canMaintain:false};
+  const {run,$}=extensionHarness(async route=>{
+    calls.push(route);
+    if(route==='/system-health')return health;
+    if(route.startsWith('/feishu-cards'))return {day:'2026-12-07',counts:{sent:2},group:{configured:true,counts:{expired:1}},cards:[{title:'发到群里',state:'sent',groupState:'sent'},{title:'群内过期',preview:'**已核** 摘要',state:'sent',groupState:'expired',groupReceipt:{time:'14:00:01',attempt:1,reason:'飞书返回业务拒绝',http:200,code:123}}]};
+    return {stocks:[],clusters:[]};
+  });
+  await run("mount('settings',findElement,String,api)");
+  assert.match($('ops-health').innerHTML,/id="ops-maintain" disabled/);
+  assert.equal(($('ops-health').innerHTML.match(/class="ops-metric"/g)||[]).length,5);
+  assert.ok(!calls.includes('/feishu-cards'));
+  $('ops-filter').value='all'; await $('ops-log-refresh').onclick();
+  assert.match($('ops-log-rows').innerHTML,/发到群里/);
+  $('ops-filter').value='failed';await $('ops-filter').onchange();
+  assert.match($('ops-log-rows').innerHTML,/HTTP 200 · 飞书码 123/);
+  assert.match($('ops-log-rows').innerHTML,/已核 摘要/);
+  assert.doesNotMatch($('ops-log-rows').innerHTML,/\*\*/);
+  assert.match($('ops-log-rows').innerHTML,/群内过期/);
+  assert.doesNotMatch($('ops-log-rows').innerHTML,/发到群里/);
+  $('ops-log-day').value='2026-12-07';await $('ops-log-day').onchange();
+  assert.equal(calls.at(-1),'/feishu-cards?day=2026-12-07&state=failed');
+});
+test('settings updates exclusions, previews rules without saving, edits and deletes a named cluster',async()=>{
+  const calls=[];
+  const rule={name:'设备',keywords:['机床'],symbols:['600000'],matched:6};
+  const {run,$,timers}=extensionHarness(async(route,body)=>{
+    if(body)calls.push(JSON.parse(JSON.stringify(body)));
+    if(route==='/system-health')return {radar:{},sprite:{},catalyst:{},feishu:{group:{}},storage:{tables:{}}};
+    if(route==='/excluded-stocks')return {stocks:body?.action==='add'?[{code:'600001',name:'样本股'}]:[]};
+    return {clusters:body?.action==='delete'?[]:[rule],preview:rule};
+  });
+  await run("mount('settings',findElement,String,api)");
+  $('ops-code').value='600001';await $('ops-ex-form').onsubmit({preventDefault(){}});
+  assert.match($('ops-ex').innerHTML,/样本股/);
+  await $('ops-ex').onclick({target:{closest:()=>({dataset:{remove:'600001'}})}});
+  assert.equal(calls.at(-1).action,'remove');
+  await $('ops-rules').onclick({target:{closest:()=>({dataset:{edit:'0'}})}});
+  assert.equal($('ops-symbols').value,'600000');
+  $('ops-name').value='机床设备';$('ops-rule-form').oninput();await timers.pop().call();
+  assert.equal(calls.at(-1).action,'preview');assert.match($('ops-preview').textContent,/匹配 6 只/);
+  await $('ops-rule-form').onsubmit({preventDefault(){}});
+  assert.deepEqual(calls.at(-1),{action:'save',name:'机床设备',symbols:['600000'],keywords:['机床'],originalName:'设备'});
+  await $('ops-rules').onclick({target:{closest:()=>({dataset:{delete:'0'}})}});
+  assert.deepEqual(calls.at(-1),{action:'delete',name:'设备'});
+});
+test('holdings can be edited offline and show current price, P/L and distance to stop independently of the watch list', async()=>{
+  const {run,$,env}=load(), calls=[];
+  const saved={symbol:'sh600000',code:'600000',name:'持仓样本',cost:10,stopLoss:8,lastClose:10.5,quoteDay:'2026-12-04'};
+  let frame={};
+  Object.assign(env,{getFrame:()=>frame,api:async(path,body)=>{
+    calls.push({path,body});
+    return {stocks:body?.action==='remove'?[]:[saved]};
+  }});
+  $('holding-form').reset=()=>{};
+  $('holding-cost').focus=()=>{};
+  run(fs.readFileSync(path.join(__dirname,'../web/scripts/holdings.js'),'utf8').replace('export function','function'));
+  await run('const refreshHoldings=mountHoldings($,esc,api,getFrame);refreshHoldings()');
+  assert.match($('holding-list').innerHTML,/5.00%/);
+  frame={day:'2026-12-07',rows:[{symbol:saved.symbol,quote:{price:11,vwap:10.75}}]};
+  await run('refreshHoldings()');
+  assert.match($('holding-list').innerHTML,/10.00%/);
+  assert.match($('holding-list').innerHTML,/37.50%/);
+  assert.match($('holding-list').innerHTML,/均价上方/);
+  await $('holding-list').onclick({target:{closest:()=>({dataset:{edit:saved.code}})}});
+  assert.equal($('holding-cost').value,10);
+  await $('holding-form').onsubmit({preventDefault(){}});
+  assert.equal(calls.at(-1).body.stop_loss,8);
+  await $('holding-list').onclick({target:{closest:()=>({dataset:{remove:saved.code}})}});
+  assert.equal(calls.at(-1).body.action,'remove');
+  assert.match($('holding-list').innerHTML,/尚未设置持仓/);
 });

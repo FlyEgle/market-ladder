@@ -78,12 +78,18 @@ class IndexTape:
 
 
 class SectorTape:
+    @staticmethod
+    def tracked_groups(sectors):
+        return {row["key"]:row for row in sectors if row["kind"] in ("concept","cluster")}
+
     def __init__(self, sectors):
-        self.groups = {row["key"]:row for row in sectors if row["kind"]=="concept"}
+        self.groups = self.tracked_groups(sectors)
         self.hits = defaultdict(dict)
         self.last = {}
 
     def ingest(self, event):
+        if event.get("holdingRisk"):
+            return []
         symbol, stamp = event["symbol"], event["time"]
         emitted = []
         for key,group in self.groups.items():

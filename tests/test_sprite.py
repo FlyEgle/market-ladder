@@ -1,5 +1,6 @@
 import datetime as dt
 import json
+import tempfile
 import threading
 import time
 import unittest
@@ -102,23 +103,39 @@ class MonitoringTests(unittest.TestCase):
             return {"symbol":symbol,"code":symbol[2:],"name":"样本","close":10,"tags":[]}
         base = {"sourceDate":"2026-12-01","sectors":[],"issues":[],"stocks":[stock("sh600000")]}
         added = {**base,"stocks":[*base["stocks"],stock("sz300005")]}
-        args = SimpleNamespace(day=DAY,db=Path("archive.sqlite3"),source="tencent",tdx=None,seconds=None,output=None,send=False)
+        args = SimpleNamespace(day=DAY,db=Path(self.enterContext(tempfile.TemporaryDirectory())) / "archive.sqlite3",source="tencent",tdx=None,seconds=None,output=None,send=False)
         feed = sprite_feeds.QuotesFeed(base["stocks"])
         polled = []
 
+        warm_started = threading.Event()
+        warm_finished = threading.Event()
+        threads = []
+
+        def warm(_args, _symbols, _updates, stopped):
+            threads.append(threading.current_thread())
+            warm_started.set()
+            stopped.wait(3)
+            # Simulate final SQLite work after the monitor signals cancellation.
+            with closing(open_store(args.db)) as local:
+                local.execute("SELECT count(*) FROM sprite_bars").fetchone()
+            warm_finished.set()
+
         def poll():
+            self.assertTrue(warm_started.wait(2))
             polled.append((elapsed[0],tuple(feed.symbols)))
             return []
 
         with closing(open_store(":memory:")) as db:
             db.execute("INSERT INTO sprite_sessions VALUES(?)",(STAMP,))
             with (patch.object(sprite,"QuotesFeed",return_value=feed),patch.object(feed,"poll",side_effect=poll),
-                  patch.object(sprite,"warm_references"),patch.object(sprite,"load_pool",return_value=added) as load,
+                  patch.object(sprite,"warm_references",side_effect=warm),patch.object(sprite,"load_pool",return_value=added) as load,
                   patch.object(sprite,"archive_tencent"),patch.object(sprite,"AlertWorker",return_value=Mock(stocks={})),
                   patch.object(sprite.dt,"datetime",TradeClock),
                   patch.object(sprite.time,"monotonic",side_effect=lambda:elapsed[0]),
                   patch.object(sprite.time,"sleep",side_effect=lambda delay:elapsed.__setitem__(0,elapsed[0]+delay))):
                 sprite.run(db,args,base,view=[{}])
+                self.assertTrue(warm_finished.is_set())
+                self.assertFalse(any(worker.is_alive() for worker in threads))
         load.assert_called_once()
         self.assertEqual(polled,[(0,("sh600000",)),(3,("sh600000",)),(6,("sh600000","sz300005"))])
 
@@ -153,7 +170,7 @@ class MonitoringTests(unittest.TestCase):
         feed=Mock(tdx=old,round_trip=None)
         pool={"sourceDate":"2026-12-01","sectors":[],"issues":[],"stocks":[
             {"symbol":"sh600000","code":"600000","name":"样本","close":10,"tags":[]}]}
-        args=SimpleNamespace(day=DAY,db=Path("archive.sqlite3"),source="auto",tdx=None,seconds=4,output=None,send=False)
+        args=SimpleNamespace(day=DAY,db=Path(self.enterContext(tempfile.TemporaryDirectory())) / "archive.sqlite3",source="auto",tdx=None,seconds=4,output=None,send=False)
         with closing(open_store(":memory:")) as db:
             db.execute("INSERT INTO sprite_sessions VALUES(?)",(STAMP,))
             with (patch.object(sprite,"QuotesFeed",return_value=feed),patch.object(sprite,"warm_references"),

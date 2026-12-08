@@ -71,7 +71,7 @@ async function updateStockDetail(stock, day, attempt = 0) {
   try {
     const params = new URLSearchParams({symbol:stock.symbol, day});
     if (chartState.detailContext) params.set('context',chartState.detailContext);
-    const response = await fetch('/detail?' + params, {signal:AbortSignal.timeout(15000)});
+    const response = await fetch('/stock-detail?' + params, {signal:AbortSignal.timeout(15000)});
     if (!response.ok) throw new Error('详情暂不可用');
     const data = await response.json();
     if (version !== chartState.detailVersion || !stockDialog.open) return;

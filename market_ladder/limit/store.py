@@ -1,5 +1,9 @@
 """Atomic radar checkpoints, event tape and closing reconciliation."""
+import datetime as dt
 import json
+
+from market_ladder.limit import floor
+from market_ladder.feeds.market import decimal, SHANGHAI
 
 from market_ladder.limit.engine import BROKEN, SEALED
 from market_ladder.limit.alerts import recent_members, same_wave
@@ -20,6 +24,13 @@ def restore(db, radar):
         if symbol in radar.universe:
             radar.rows[symbol] = json.loads(raw)
             radar.hot.add(symbol)
+
+    for symbol, raw in db.execute("SELECT symbol,payload FROM intraday_floor WHERE day=?", (radar.day,)):
+        if symbol in radar.universe:
+            row = json.loads(raw)
+            radar.floor_rows[symbol] = row
+            if not row["riskBlocked"]:
+                radar.hot.add(symbol)
 
 
 def add_close_groups(frame, session):
@@ -48,6 +59,20 @@ def record_notices(db, day, frame, alerts):
     lines = []
     for key, line in alerts:
         members = None
+        pieces = key.split(":")
+        if len(pieces) == 3 and pieces[1] in ("开板", "回封"):
+            symbol = pieces[0]
+            # Both directions share a rolling cooldown, including after a restart.
+            latest = db.execute("""SELECT MAX(COALESCE(queued_at, CAST(substr(key,13) AS REAL)))
+                FROM limit_radar_alert WHERE day=? AND (key GLOB ? OR key GLOB ?)""",
+                (day, symbol+":开板:*", symbol+":回封:*")).fetchone()[0]
+            if latest is not None and frame["updated"] - latest < 60:
+                continue
+        if key.startswith("floor-wave:"):
+            latest = db.execute("""SELECT MAX(COALESCE(queued_at, CAST(substr(key,12) AS INTEGER))) FROM limit_radar_alert
+                WHERE day=? AND key LIKE 'floor-wave:%'""", (day,)).fetchone()[0]
+            if latest is not None and frame["updated"] - latest < 600:
+                continue
         if key.startswith("sector:"):
             if prior_waves is None:
                 prior_waves = [set(json.loads(raw)) for raw, in db.execute(
@@ -57,8 +82,8 @@ def record_notices(db, day, frame, alerts):
             if any(same_wave(symbols, prior) for prior in prior_waves):
                 continue
             members = encode(sorted(symbols))
-        inserted = db.execute("INSERT OR IGNORE INTO limit_radar_alert(day,key,members) VALUES(?,?,?)",
-                              (day,key,members)).rowcount
+        inserted = db.execute("INSERT OR IGNORE INTO limit_radar_alert(day,key,members,queued_at) VALUES(?,?,?,?)",
+                              (day,key,members,frame["updated"])).rowcount
         if inserted:
             lines.append(line)
             if members is not None:
@@ -75,6 +100,8 @@ def flush(db, radar, frame=None, alerts=()):
         records.append(tuple(values[k] for k in COLUMNS))
     with db:
         db.executemany("INSERT OR REPLACE INTO intraday_limit VALUES("+",".join("?" for _ in COLUMNS)+")", records)
+        db.executemany("INSERT OR REPLACE INTO intraday_floor VALUES(?,?,?)",
+                       ((radar.day, s, encode(radar.floor_rows[s])) for s in radar.floor_dirty))
         db.executemany("""INSERT OR IGNORE INTO intraday_limit_event
             (day,symbol,stamp,kind,source,payload) VALUES(?,?,?,?,?,?)""", (
             (radar.day,e["symbol"],e["stamp"],e["kind"],e["source"],encode(e)) for e in radar.events))
@@ -82,7 +109,8 @@ def flush(db, radar, frame=None, alerts=()):
             db.execute("INSERT OR REPLACE INTO limit_radar_day VALUES(?,?)",(radar.day,encode(frame)))
         lines = record_notices(db,radar.day,frame,alerts)
         if lines:
-            queue_alerts(db,radar.day,[{"kind":"涨停雷达摘要","lines":lines}])
+            queue_alerts(db,radar.day,[{"kind":"涨停雷达摘要","lines":lines}],stamp=frame["updated"])
+    radar.floor_dirty.clear()
     radar.events.clear()
     radar.dirty.clear()
 
@@ -97,13 +125,61 @@ def report(db, day, *, timeline=False):
     row = db.execute("SELECT payload FROM limit_radar_day WHERE day=?", (day,)).fetchone()
     result = json.loads(row[0]) if row else {"date":day,"ready":False,"stocks":[],"broken":[],"groups":[],
                                              "metrics":{},"sectors":[],"coverage":{},"issues":[]}
+    result.setdefault("floors", [])
+    result.setdefault("floorWatch", [])
+    result.setdefault("liveSectors", [])
+    for key in ("floorUnsealed","floorFailed","floorProminentUnsealed"):
+        result["metrics"].setdefault(key, None)
     result["events"] = event_tape(db,day,recent=not timeline)
     result["seats"] = [s for s, in db.execute("SELECT symbol FROM limit_radar_seat WHERE day=? ORDER BY symbol",(day,))]
     return result
 
 
+def settle_archived_floors(db, session):
+    """Fill missing final states only from dated closing quotes. Never infer an intraday unseal."""
+    day, captured = session["date"], session.get("captured")
+    quotes = session.get("marketQuotes")
+    if not captured or not quotes:
+        return
+    try:
+        stamp = dt.datetime.fromisoformat(captured)
+    except (ValueError, TypeError):
+        return
+    if stamp.tzinfo is None:
+        stamp = stamp.replace(tzinfo=SHANGHAI)
+    close_time = dt.datetime.combine(dt.date.fromisoformat(day), dt.time(15), SHANGHAI)
+    if stamp < close_time:
+        return
+    rows, events, changes = [], [], []
+    for symbol, raw in db.execute("SELECT symbol,payload FROM intraday_floor WHERE day=?", (day,)):
+        row = json.loads(raw)
+        rows.append(row)
+        quote = quotes.get(symbol, {})
+        price, lower = decimal(quote.get("close")), decimal(quote.get("lower") or row.get("lower"))
+        if not (price and lower and row["first_down"] and row["state"] not in floor.FINISHED):
+            continue
+        row.update(close=float(price), rebound=float(100*(price/lower-1)),
+                   aboveVwap=float(price)>=row["vwap"] if row.get("vwap") else None)
+        floor.settle(row, price == lower, stamp.timestamp(), "收盘快照补核", events)
+        changes.append((encode(row),day,symbol))
+    if not changes:
+        return
+    saved = db.execute("SELECT payload FROM limit_radar_day WHERE day=?", (day,)).fetchone()
+    with db:
+        db.executemany("UPDATE intraday_floor SET payload=? WHERE day=? AND symbol=?", changes)
+        db.executemany("""INSERT OR IGNORE INTO intraday_limit_event
+            (day,symbol,stamp,kind,source,payload) VALUES(?,?,?,?,?,?)""", (
+            (day,e["symbol"],e["stamp"],e["kind"],e["source"],encode(e)) for e in events))
+        if saved:
+            frame = json.loads(saved[0])
+            frame["floors"], frame["floorWatch"], metrics = floor.snapshot(rows, stamp.timestamp())
+            frame["metrics"].update(metrics)
+            db.execute("UPDATE limit_radar_day SET payload=? WHERE day=?", (encode(frame),day))
+
+
 def reconcile(db, session, annotations):
     day = session["date"]
+    settle_archived_floors(db,session)
     frame = report(db,day,timeline=True)
     if not frame.get("ready"):
         return
@@ -137,6 +213,6 @@ def reconcile(db, session, annotations):
             conflicts[r["symbol"]] = "盘中实录与东财收盘池有分歧"
     if conflicts:
         session["issues"].append({"label":"盘中实录与收盘定榜待复核 · "+"、".join(s[2:] for s in conflicts),"count":len(conflicts)})
-    session["limitRadar"] = {k:frame[k] for k in ("broken","sectors","events","captured","metrics")}
+    session["limitRadar"] = {k:frame[k] for k in ("broken","sectors","events","captured","metrics","floors","floorWatch")}
     session["limitRadar"]["conflicts"] = conflicts
     session["stocks"].sort(key=lambda r:(-r["streak"],r.get("firstSeal") or "99",-r["amount"],r["code"]))

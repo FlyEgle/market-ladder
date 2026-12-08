@@ -1,9 +1,13 @@
 """Archive JSON and single-file workbench rendering."""
 
+import base64
+import gzip
 import json
 
+from market_ladder.core.retention import decode_archive
 from market_ladder.feeds.market import decimal
 from market_ladder.paths import WEB_DIR
+from market_ladder.review.attention import attention_view
 from market_ladder.review.details import detail_candidates
 from market_ladder.review.lhb import KIND_LABELS, aliases_by_key, annotated_stocks, catalogue
 from market_ladder.review.public import public_session
@@ -50,29 +54,69 @@ def add_archived_front_activity(session, archive):
             row.update(activity=float(volume), volumeRatio=float(volume))
 
 
+def render_session(db, day, excluded_codes, *, include_details=True):
+    record = db.execute("SELECT payload FROM session WHERE day=?", (day,)).fetchone()
+    if not record:
+        return None
+    archive = decode_archive(db, record[0])
+    session = public_session(archive, excluded_codes)
+    session["marketAttention"] = attention_view(db, day)
+    annotated_stocks(session["seatBoard"], aliases_by_key(db))
+    session["observation"] = read_pool(db, excluded_codes, source=day)
+    session["details"] = {}
+    if include_details:
+        wanted = detail_candidates(session)
+        session["details"] = {symbol: json.loads(raw) for symbol, raw in db.execute(
+            "SELECT symbol,payload FROM detail WHERE day=?", (day,)) if symbol in wanted}
+    else:
+        for row in (session["observation"] or {}).get("stocks", ()):
+            if row.get("primaryRole") == "前排连板" and not (row.get("volumeRatio") or row.get("activity")):
+                bars = db.execute("SELECT json_extract(payload,'$.day') FROM detail WHERE day=? AND symbol=?",
+                                  (day, row["symbol"])).fetchone()
+                if bars and bars[0]:
+                    session["details"][row["symbol"]] = {"day": json.loads(bars[0])}
+    add_archived_front_activity(session, archive)
+    if not include_details:
+        session["details"] = {}
+    return session
+
+
 def render_page(db, excluded_codes, *, service=False):
-    sessions = [json.loads(payload) for (payload,) in db.execute("SELECT payload FROM session ORDER BY day DESC")]
-    public = [public_session(session, excluded_codes) for session in sessions]
-    aliases = aliases_by_key(db)
-    for session, archive in zip(public, sessions):
-        annotated_stocks(session["seatBoard"], aliases)
-        session["observation"] = read_pool(db, excluded_codes, source=session["date"])
-        symbols = detail_candidates(session).keys()
-        session["details"] = {symbol: json.loads(payload) for symbol, payload in db.execute(
-            "SELECT symbol,payload FROM detail WHERE day=?", (session["date"],)
-        ) if symbol in symbols}
-        add_archived_front_activity(session, archive)
+    days = [r[0] for r in db.execute("SELECT day FROM session ORDER BY day DESC" + ("" if service else " LIMIT 10"))]
+    public = []
+    for index, day in enumerate(days):
+        if service and index:
+            public.append({"date": day, "_stub": True})
+        else:
+            public.append(render_session(db, day, excluded_codes, include_details=not service))
+    if service and public:
+        # The full current rotation matrix alone can exceed a megabyte. Preserve it
+        # and the radar/seat reports inline while keeping historical sessions lazy.
+        fields = ("clusterRotation", "limitRadar", "seatBoard", "capacity", "groups", "observation", "stocks")
+        panels = {key: public[0][key] for key in fields if key in public[0]}
+        encoded = json.dumps(panels, ensure_ascii=False, separators=(",", ":")).encode()
+        if len(encoded) > 256_000:
+            for key in panels:
+                del public[0][key]
+            public[0]["_panelsGzip"] = base64.b64encode(gzip.compress(encoded, compresslevel=6, mtime=0)).decode("ascii")
     payload = json.dumps(public, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
     seats = json.dumps({"kinds": KIND_LABELS, "rows": catalogue(db, excluded_codes)}, ensure_ascii=False,
                        separators=(",", ":")).replace("<", "\\u003c")
     template = (WEB_DIR / "templates/index.html").read_text(encoding="utf-8")
-    styles = "\n".join(read_asset("styles", name) for name in STYLES)
-    scripts = "\n".join(read_asset("scripts", name) for name in SCRIPTS)
+    styles = "" if service else "\n".join(read_asset("styles", name) for name in STYLES)
+    scripts = [read_asset("scripts", name) for name in SCRIPTS]
+    if service:
+        scripts.insert(1, read_asset("scripts", "hydrate-session.js"))
+    bundle = "\n".join(scripts)
+    app = '<script type="module">\n' + bundle + '\n</script>' if service else script(bundle)
     vendor = ('<script src="/vendor/lightweight-charts.js"></script>' if service
               else script(read_asset("vendor", "lightweight-charts.js")))
     panel = read_asset("templates", "sprite_panel.html") if service else ""
     return (template.replace("<!--STYLE-->", styles).replace("<!--CHART_LIBRARY-->", vendor)
-            .replace("<!--SPRITE_VIEW-->", panel).replace("<!--SCRIPTS-->", script(scripts))
+            .replace("<!--PANEL_STYLE-->", '<link rel="stylesheet" href="/assets/base.css"><link rel="stylesheet" href="/assets/panels.css">' if service else "")
+            .replace("<!--EXTENSIONS-->", '<div id="ops-settings"></div>' if service else "")
+            .replace("<!--REPLAY-->", '<details id="strategy-replay" class="rotation-panel"><summary>策略验证与信号回看</summary><div id="strategy-result" aria-live="polite"></div></details>' if service else "")
+            .replace("<!--SPRITE_VIEW-->", panel).replace("<!--SCRIPTS-->", app)
             .replace("<!--DATA-->", payload).replace("<!--SEAT_DATA-->", seats)
             .replace("<!--SERVED-->", "true" if service else "false"))
 

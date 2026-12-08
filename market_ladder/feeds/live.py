@@ -81,9 +81,11 @@ def index_point(stamp, price, reference, amount, source):
     price, reference, amount = map(float, values)
     return IndexQuote(stamp, price, amount, reference, source)
 
-def tencent_point(symbol, row):
+def tencent_point(symbol, row, *, risk_position=False):
     previous = row["previous"]
-    if not previous or previous <= 0 or row["upper"] != limit_price(previous, symbol) or risky_name(row["name"]):
+    if not previous or previous <= 0 or not row["upper"] or row["upper"] <= previous:
+        return None
+    if not risk_position and (row["upper"] != limit_price(previous, symbol) or risky_name(row["name"])):
         return None
     try:
         timestamp = dt.datetime.strptime(row["stamp"], "%Y%m%d%H%M%S").replace(tzinfo=SHANGHAI).timestamp()
@@ -223,7 +225,14 @@ class QuotesFeed:
         self.replace_stocks(stocks)
 
     def replace_stocks(self, stocks):
-        symbols = [row["symbol"] for row in stocks if row.get("isST") is not True and not risky_name(row.get("name"))]
+        self.positions = {row["symbol"] for row in stocks if row.get("holding")}
+        self.discarded.update(getattr(self, "risky_positions", set()) - self.positions)
+        self.risky_positions = {row["symbol"] for row in stocks if row.get("holding") and
+                                (row.get("isST") is True or risky_name(row.get("name")))} | (
+                                getattr(self,"risky_positions",set()) & self.positions)
+        self.discarded.difference_update(self.positions)
+        symbols = [row["symbol"] for row in stocks if row.get("holding") or
+                   (row.get("isST") is not True and not risky_name(row.get("name")))]
         if set(symbols).difference(self.symbols):
             self.validate_at = self.partial_at = 0
         self.symbols = symbols
@@ -254,7 +263,9 @@ class QuotesFeed:
                 if not rows:
                     raise ValueError("腾讯未返回当日快照")
                 self.errors = 0
-                self.discarded.update(symbol for symbol,row in rows.items() if symbol != INDEX and risky_name(row["name"]))
+                risky = {s for s,row in rows.items() if s!=INDEX and risky_name(row["name"])}
+                self.discarded.update(risky - self.positions)
+                self.risky_positions.update(risky & self.positions)
                 found.update(rows)
             except (requests.RequestException, ValueError):
                 self.errors += 1
@@ -277,10 +288,12 @@ class QuotesFeed:
                 continue
             if symbol in self.discarded:
                 continue
-            if validate and row["previous"] and row["previous"]>0 and row["upper"]==limit_price(row["previous"],symbol):
+            risk = symbol in self.risky_positions
+            if (validate or risk) and row["previous"] and row["previous"]>0 and (
+                    row["upper"]==limit_price(row["previous"],symbol) or (risk and row["upper"] and row["upper"]>row["previous"])):
                 self.static[symbol]=(row["previous"],row["upper"])
                 self.validated.add(symbol)
-            if parsed := tencent_point(symbol,row):
+            if parsed := tencent_point(symbol,row,risk_position=risk):
                 result[symbol] = replace(parsed, observed_at=row["received_at"])
         return result
 
@@ -313,6 +326,8 @@ class QuotesFeed:
                             continue
                         item = index_point(stamp,row.get("price"),row.get("last_close"),row.get("amount"),"通达信")
                     else:
+                        if symbol in self.risky_positions and symbol not in self.validated:
+                            continue
                         item = tdx_point(symbol, row, today, self.static.get(symbol))
                     if quote := sampled(item, requested_at, received):
                         found[symbol] = quote

@@ -185,8 +185,39 @@ document.querySelector('main').addEventListener('click', (event) => {
   renderFilters();
   if (button.id === 'clear-group') $('group-types').querySelector('[aria-pressed="true"]').focus();
 });
-$('trade-day').addEventListener('change', (event) => {
-  state.day = event.target.value;
+let archiveRequest = 0;
+let archiveLoading = false;
+async function selectArchiveDay(day) {
+  const version = ++archiveRequest;
+  const select = $('trade-day'), status = $('archive-load-status');
+  const index = data.findIndex(item => item.date === day);
+  if (index < 0) return;
+  archiveLoading = served && Boolean(data[index]._stub);
+  select.disabled = archiveLoading;
+  status.textContent = archiveLoading ? '读取归档中…' : '';
+  try {
+    if (archiveLoading) {
+      const response = await fetch('/session?' + new URLSearchParams({day}), {signal:AbortSignal.timeout(15000)});
+      if (!response.ok) throw new Error('读取失败');
+      const session = await response.json();
+      if (version !== archiveRequest) return;
+      if (session.date !== day || session._stub) throw new Error('交易日不符');
+      data[index] = session;
+    }
+  } catch {
+    if (version === archiveRequest) {
+      select.value = state.day;
+      status.textContent = '归档加载失败，可重新选择。';
+    }
+    return;
+  } finally {
+    if (version === archiveRequest) {
+      archiveLoading = false;
+      select.disabled = Boolean(state.limitLive && reviewing());
+    }
+  }
+  status.textContent = '';
+  state.day = day;
   state.group = '';
   state.level = 0;
   expanded.clear();
@@ -196,7 +227,9 @@ $('trade-day').addEventListener('change', (event) => {
   renderFilters();
   renderWatch(selected());
   renderResearch(selected());
-});
+  if (typeof syncLimitRadar === 'function') syncLimitRadar(reviewing() ? 'review' : location.hash.slice(1));
+}
+$('trade-day').addEventListener('change', event => selectArchiveDay(event.target.value));
 market.addEventListener('change', () => renderStocks(selected()));
 sort.addEventListener('change', () => renderStocks(selected()));
 search.addEventListener('input', () => renderStocks(selected()));

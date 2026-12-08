@@ -106,6 +106,37 @@ def slow_signal(point, bars, per_minute, per_window):
     return None
 
 
+def floor_seat_signals(stock, point, prev, anchor, expected, candidates):
+    """Use the radar's confirmed episode; the quote loop does no additional I/O."""
+    if stock.get("riskBlocked"):
+        return []
+    failure = stock.get("floorFailureAt")
+    cash = window_cash(point, anchor, 60) if anchor else (point.amount-prev.amount if prev else 0.)
+    change = point.price / (point.reference or stock["close"]) - 1
+
+    def event(kind, stage):
+        result = signal(kind, point, cash, expected or 1, change, stage=stage)
+        if not expected:
+            result.update(baseline=None, multiple=None)
+        return [result]
+
+    if (failure and failure >= stock.get("floorJoined", 0)
+            and 0 <= point.timestamp-failure <= 20 and not stock.get("floorHeld")):
+        return event("回封跌停警示", "撬板失败埋人")
+    if not stock.get("floorHeld") or not prev or not stock.get("floorSince"):
+        return []
+    if point.timestamp < stock["floorSince"] or point.amount <= prev.amount:
+        return []
+    if point.price >= point.upper-.001 and prev.price < prev.upper-.001:
+        return event("反核涨停", "撬板后涨停")
+    if any(e["kind"] in (SWEEP, RESEAL) for e in candidates):
+        return event("反核冲板", "撬板后放量冲板")
+    crossed = prev.price < prev.vwap and point.price >= point.vwap and point.price > prev.price
+    if crossed and cash >= max(5_000_000, 1.5*expected):
+        return event("弱转强", "撬板后放量站上VWAP")
+    return []
+
+
 class Tape:
     def __init__(self, stocks, references, cooldowns=()):
         self.stocks = {row["symbol"]: row for row in stocks}
@@ -116,6 +147,35 @@ class Tape:
         self.cooldowns = dict(cooldowns)
         self.touched = set()
         self.opened = set()
+        self.holding_peaks = {}
+        self.holding_above = set()
+
+    def holding_risks(self, stock, point):
+        symbol, price = point.symbol, point.price
+        high = max(price, point.day_high or price, self.holding_peaks.get(symbol,price))
+        self.holding_peaks[symbol] = high
+        if price > point.vwap:
+            self.holding_above.add(symbol)
+        kinds = []
+        if stock.get("stopLoss") and price <= stock["stopLoss"]:
+            kinds.append("持仓破止损")
+        if price < point.vwap and symbol in self.holding_above and price <= high * .975 + 1e-9:
+            kinds.append("持仓破均价")
+            self.holding_above.discard(symbol)
+        if high >= point.upper-.001 and price <= point.upper*.985 + 1e-9:
+            kinds.append("持仓炸板风险")
+        result = []
+        for kind in kinds:
+            key = (symbol,kind)
+            if point.timestamp - self.cooldowns.get(key,0) < COOLDOWN:
+                continue
+            self.cooldowns[key] = point.timestamp
+            reference = point.reference or stock.get("close")
+            result.append(dict(kind=kind,holdingRisk=True,symbol=symbol,time=point.timestamp,
+                               price=price,vwap=round(point.vwap,4),source=point.source,amount=point.amount,
+                               gain=round((price/reference-1)*100,4) if reference else None,
+                               drawdown=round((price/high-1)*100,4),multiple=None,baseline=None))
+        return result
 
     def ingest(self, point):
         point = point.at_observation()
@@ -157,11 +217,13 @@ class Tape:
         was_open = point.symbol in self.opened
         if sealed:
             self.touched.add(point.symbol)
-        # Keep the first five minutes as observation only.
-        if time_slot(point.timestamp) < 575:
+        stock = self.stocks[point.symbol]
+        risks = self.holding_risks(stock,point) if stock.get("holding") else []
+        # Sell-side risk remains active during the opening observation window.
+        if time_slot(point.timestamp) < 575 or stock.get("holdingOnly"):
             if sealed:
                 self.opened.discard(point.symbol)
-            return completed, []
+            return completed, risks
         signals = []
         if completed and (slow := slow_signal(point, tuple(self.minutes[point.symbol]), minute, per_window)):
             signals.append(slow)
@@ -207,9 +269,11 @@ class Tape:
                     signals.append(signal(SWEEP,point,cash30,comparison,gain30,pushes=pushes))
         if sealed:
             self.opened.discard(point.symbol)
-        emitted = []
+        if stock.get("radarFloor"):
+            signals = floor_seat_signals(stock, point, prev, anchor60, expected, signals)
+        emitted = list(risks)
         for event in signals:
-            if self.stocks[point.symbol].get("radarTemporary") and event["kind"] != RESEAL:
+            if stock.get("radarTemporary") and not stock.get("radarFloor") and event["kind"] != RESEAL:
                 if event["kind"] == IGNITION and was_open and anchor60 and anchor60.price < anchor60.vwap:
                     event = {**event,"kind":"弱转强","stage":"开板后重上均价线"}
                 else:

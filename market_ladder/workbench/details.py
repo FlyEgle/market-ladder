@@ -5,6 +5,7 @@ import json
 import subprocess
 import sys
 
+from market_ladder.core.retention import decode_archive
 from market_ladder.core.time_utils import bar_segment, minute_slot
 from market_ladder.feeds.market import decimal, market_board
 from market_ladder.review.details import CHART_ADJUSTMENT, archived_detail, archived_quote
@@ -59,7 +60,7 @@ def completed_archive(db, requested, now):
     row = db.execute("SELECT day,payload FROM session WHERE day<=? ORDER BY day DESC LIMIT 1",
                      (target.isoformat(),)).fetchone()
     if row:
-        return row[0], json.loads(row[1])
+        return row[0], decode_archive(db, row[1])
     while target.weekday() >= 5:
         target -= dt.timedelta(days=1)
     return target.isoformat(), {}

@@ -87,3 +87,51 @@ class MinuteReferenceTests(unittest.TestCase):
         self.assertEqual(resonance["kind"],RESONANCE)
         self.assertNotIn("stage",resonance)
         self.assertEqual(event["stage"],"2进3 换手回封")
+
+    def test_preopen_fetches_only_missing_and_reuses_complete_five_minute_baseline(self):
+        for symbol in ("sh600000","sh600001"):
+            with self.db:
+                days = self.days if symbol=="sh600000" else self.days[-11:]
+                write_bars(self.db,symbol,5,((day,self.bar(slot,500)) for day in days
+                           for slot in (*range(575,691,5),*range(785,901,5))))
+        with patch.object(preparation,"prepare") as fetch:
+            self.assertFalse(preparation.prepare_missing(self.db,self.args,["sh600000","sh600001"]))
+            self.assertEqual(fetch.call_args.args[2],["sh600001"])
+            fetch.reset_mock()
+            self.assertTrue(preparation.prepare_missing(self.db,self.args,["sh600000"]))
+            preparation.warm_references(self.args,["sh600000"],Queue(),Event())
+            fetch.assert_not_called()
+
+    def test_preopen_scheduler_retries_failure_honors_target_and_picks_up_new_members(self):
+        from market_ladder.sprite.preopen import PreopenWarmup
+        self.args.command = "run"
+        scheduler = PreopenWarmup()
+        pool = {"targetDate":self.day.isoformat(),"stocks":[{"symbol":"a"}]}
+        start = dt.datetime.combine(self.day,dt.time(8))
+        def poll(seconds):
+            return scheduler.poll(self.args,start+dt.timedelta(seconds=seconds),pool)
+        with patch("market_ladder.sprite.preopen.subprocess.run",
+                   side_effect=[Mock(returncode=1),Mock(returncode=0),Mock(returncode=0)]) as fetch:
+            poll(-1)
+            self.args.command = "serve"
+            poll(0)
+            self.args.command = "run"
+            scheduler.poll(self.args,start,dict(pool,targetDate="2000-01-01"))
+            fetch.assert_not_called()
+            poll(0)
+            scheduler.thread.join()
+            self.assertTrue(poll(1))
+            poll(599)
+            self.assertEqual(fetch.call_count,1)
+            poll(601)
+            scheduler.thread.join()
+            poll(602)
+            poll(1300)
+            self.assertEqual(fetch.call_count,2)
+            pool["stocks"].append({"symbol":"b"})
+            poll(1400)
+            scheduler.thread.join()
+            pool["stocks"].append({"symbol":"c"})
+            poll(4800)
+            self.assertEqual(fetch.call_count,3)
+            self.assertIn("--missing-only",fetch.call_args.args[0])

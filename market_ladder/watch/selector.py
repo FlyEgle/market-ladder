@@ -61,7 +61,8 @@ def rank_sectors(membership, stocks, quotes):
         yield from ranked[:limit]
 
 
-ROLES = ("前排连板", "主线容量核心", "龙虎榜资金", "主线弹性跟踪")
+CLUSTER_ROLE = "产业潜伏核心"
+ROLES = ("前排连板", "主线容量核心", "龙虎榜资金", "主线弹性跟踪", CLUSTER_ROLE)
 
 
 def strong_quote(symbol, row):
@@ -174,6 +175,45 @@ def fill_seals(stocks, ranks, stamp, provider, preferred):
     return filled, len(incomplete) - filled
 
 
+def cluster_candidates(db, session, quotes, unavailable, issues):
+    """Select up to two verified, unsealed cores per confirmed basket."""
+    groups = sorted((g for g in (session.get("clusterRotation") or {}).get("clusters", ())
+                     if g["state"] == "承接确认"),
+                    key=lambda g: (g["excess3"] if g.get("excess3") is not None else float("-inf"),
+                                   g["relVolRatio"], g["key"]), reverse=True)[:2]
+    candidates = []
+    for group in groups:
+        for m in sorted(group["members"], key=lambda m: (-(m.get("volRatio") or 0),m["symbol"])):
+            symbol = m["symbol"]
+            q = quotes.get(symbol, {})
+            close, high, upper = (decimal(q.get(k)) for k in ("close","high","upper"))
+            change = quote_change(q)
+            if (symbol in unavailable or not market_board(symbol) or not q.get("name") or risky_name(q["name"])
+                    or not close or not upper or not high or not close <= high < upper or change is None or not -1 <= change <= 8
+                    or (m.get("volRatio") or 0) < 1.15):
+                continue
+            candidates.append((group, dict(m, name=q["name"], market=market_board(symbol), close=float(close),
+                              upper=float(upper), change=change, volumeRatio=m["volRatio"], amount=float(q["amount"]),
+                              turnover=float(q["turnover"]) if q.get("turnover") else None)))
+    known = session.setdefault("risk", {})
+    missing = {r["symbol"]:r for _,r in candidates if not (known.get(r["symbol"],{}).get("checked")
+               or known.get(r["symbol"],{}).get("excluded"))}
+    if missing:
+        try:
+            known.update(risks(db,dt.date.fromisoformat(session["date"]),missing.values()))
+        except Exception as error:
+            issues.append(f"产业潜伏候选扫雷暂缺（{type(error).__name__}）")
+    picked, counts = {}, {}
+    for group, member in candidates:
+        symbol,key = member["symbol"],group["key"]
+        evidence = known.get(symbol, {})
+        if not evidence.get("checked") or evidence.get("excluded") or symbol in picked or counts.get(key,0)>=2:
+            continue
+        counts[key] = counts.get(key,0)+1
+        picked[symbol] = dict(member, clusterKey="cluster:"+key)
+    return list(picked.values()), groups
+
+
 def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=False, preferred=None):
     stamp = session["date"]
     day = dt.date.fromisoformat(stamp)
@@ -261,7 +301,7 @@ def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=Fal
                     continue
                 symbol = row["symbol"]
                 seat = seats.get(row["code"], row.get("lhb"))
-                keys = by_symbol.get(symbol) or ["focus:市场容量与连板"]
+                keys = [row["clusterKey"]] if role == CLUSTER_ROLE else by_symbol.get(symbol) or ["focus:市场容量与连板"]
                 tags = [{"sector": key, "role": role} for key in keys]
                 item = {**row, "primaryRole":role, "tags":tags, "isST":False, "lhb":seat,
                         "top100":symbol in top100}
@@ -278,9 +318,12 @@ def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=Fal
         funded = {row["symbol"]:row for row in [*front,*strength] if seat_bonus(row)}
         add(ROLES[2], sorted(funded.values(), key=lambda row: (-(row.get("score") or row["change"]),
                                                               -row["amount"],row["symbol"])), 8)
-        add(ROLES[1], [row for row in strength if row["top100"] or row["symbol"] in by_symbol], 12)
+        cluster_picks, cluster_groups = cluster_candidates(db, session, quotes, stocks.keys() | selected.keys(), issues)
+        add(CLUSTER_ROLE, cluster_picks, 4)
+        reserved = len(cluster_picks)
+        add(ROLES[1], [row for row in strength if row["top100"] or row["symbol"] in by_symbol], 12 - reserved//2)
         add(ROLES[3], sorted((row for row in strength if row["symbol"] in by_symbol),
-                             key=lambda row: (not growth_board(row["symbol"]), -row["score"], row["symbol"])), 8)
+                             key=lambda row: (not growth_board(row["symbol"]), -row["score"], row["symbol"])), 8 - (reserved+1)//2)
         known_risks = session.get("risk", {})
         unchecked = [row for symbol, row in selected.items() if not known_risks.get(symbol, {}).get("checked")]
         extra_risks = risks(db, day, unchecked) if unchecked else {}
@@ -318,6 +361,10 @@ def generate_pool(db, session, quotes, provider, excluded_codes, *, imported=Fal
         sectors = [{field: rank[field] for field in ("kind","name","count","effective","ratio","height","score","average","median","sample")}
                    | {"key":key, "size":len(rank["symbols"]), "codes":codes.get(key, [])}
                    for key,rank in rank_map.items() if key in codes]
+        for group in cluster_groups:
+            key = "cluster:"+group["key"]
+            if key in codes:
+                sectors.append({"key":key,"name":group["name"],"kind":"cluster","count":0,"codes":codes[key]})
         if extra := codes.get("focus:市场容量与连板"):
             sectors.append({"key":"focus:市场容量与连板","kind":"focus","name":"市场容量与连板",
                             "count":sum(symbol in stocks for symbol in extra),"codes":extra})

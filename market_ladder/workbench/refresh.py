@@ -11,6 +11,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Lock, Thread
 
+from market_ladder.catalyst.manual import trading_day
 from market_ladder.core.db import connect_sqlite
 from market_ladder.core.locks import database_lock
 from market_ladder.core.settings import read_excluded_codes
@@ -68,6 +69,25 @@ def archive_is_busy(path):
         return True
 
 
+def previous_target(db, today):
+    """Prefer a known unfinished edition, otherwise use the exchange calendar when available."""
+    pending = db.execute("""SELECT day FROM session WHERE day < ? AND json_extract(payload,'$.provisional')=1
+                            ORDER BY day DESC LIMIT 1""",(today.isoformat(),)).fetchone()
+    if pending:
+        return pending[0]
+    first,last = db.execute("SELECT MIN(day),MAX(day) FROM sprite_sessions").fetchone()
+    day = today - dt.timedelta(days=1)
+    while True:
+        stamp = day.isoformat()
+        if day.weekday() < 5:
+            known = trading_day(db, stamp)
+            if known is None and first and first <= stamp <= last:
+                known = bool(db.execute("SELECT 1 FROM sprite_sessions WHERE day=?", (stamp,)).fetchone())
+            if known is not False:
+                return stamp
+        day -= dt.timedelta(days=1)
+
+
 class ArchiveRefresh:
     def __init__(self, path, stop, details_worker, *, automatic):
         self.path = path.resolve()
@@ -100,9 +120,11 @@ class ArchiveRefresh:
     def current(self, now):
         """Read or settle the coordinator state while holding the gate."""
         day = now.date().isoformat()
-        if self.state.get("day") != day and self.state["state"] != "running":
+        if self.state.get("requestDate", self.state.get("day")) != day and self.state["state"] != "running":
             self.state = {"state": "idle"}
             self.retry = None
+        request_day = day
+        day = self.state.get("day", day)
         edition = self.archived_edition(day)
         if self.state["state"] == "busy" and not archive_is_busy(self.path):
             edition = self.archived_edition(day)
@@ -111,6 +133,7 @@ class ArchiveRefresh:
                               "day": day, "message": "后台归档已更新"}
             else:
                 self.state = {"state": "waiting", "day": day, "message": "后台任务已结束，本次未发现新归档"}
+            self.state["requestDate"] = request_day
         return edition
 
     def status(self, now=None):
@@ -122,7 +145,11 @@ class ArchiveRefresh:
             if status["state"] == "running" and (message := self.progress().get("message")):
                 status["message"] = message
             if edition.get("captured"):
-                status.update(day=day, archivedAt=edition["captured"])
+                status.update(day=status.get("day",day), archivedAt=edition["captured"])
+            if status.get("requestDate") and status["day"] != day:
+                status["historical"] = True
+                status["message"] = f"补刷 {status['day']} · {status.get('message') or status.get('error') or '正在核验'}"
+                return status
             if status["state"] == "idle" and edition.get("provisional"):
                 status.update(state="provisional", message="收盘初版已发布，等待 BaoStock 复核")
             if self.automatic and status["state"] not in ("running", "busy"):
@@ -138,12 +165,18 @@ class ArchiveRefresh:
     def start(self, *, now=None, job="manual", slot=None):
         now = now or dt.datetime.now(SHANGHAI)
         day = now.date().isoformat()
-        if now.time() < CLOSE_START:
-            return {"error": "北京时间 15:15 后可更新收盘归档。"}, 409
+        repair = job == "manual" and (now.time() < CLOSE_START or now.weekday() >= 5)
         with self.gate:
             edition = self.current(now)
             if self.state["state"] in ("running", "busy"):
-                return {"state": self.state["state"], "day": day, "message": BUSY_MESSAGE}, 202
+                return {"state": self.state["state"], "day": self.state["day"], "message": BUSY_MESSAGE}, 202
+            if repair:
+                with closing(connect_sqlite(self.path)) as db:
+                    day = previous_target(db, now.date())
+                job = "repair"
+            edition = self.archived_edition(day)
+            if repair and edition and not edition.get("provisional") and edition.get("publishComplete",True):
+                return {"error":f"上一交易日（{day}）已完成终版归档，今日收盘归档将于 15:15 后开放"}, 409
             if job == "manual" and now.time() >= CLOSE_VERIFY and edition.get("provisional"):
                 job = "verify"
             captured = edition.get("captured")
@@ -154,14 +187,17 @@ class ArchiveRefresh:
             if archive_is_busy(self.path):
                 if slot is not None:
                     self.lhb_attempted = None
-                self.state = {"state": "busy", "day": day, "message": BUSY_MESSAGE, "archivedBefore": captured}
+                self.state = {"state": "busy", "day": day, "requestDate": now.date().isoformat(), "message": BUSY_MESSAGE, "archivedBefore": captured}
                 return {"state": "busy", "day": day, "message": BUSY_MESSAGE}, 202
             self.state = {"state": "running", "day": day, "message": "刷新请求已受理"}
-            Thread(target=self.run, args=(now, job, slot, captured), name="close-refresh", daemon=False).start()
+            self.state["requestDate"] = now.date().isoformat()
+            if repair:
+                self.state["message"] = f"正在补刷 {day} 终版归档"
+            Thread(target=self.run, args=(now, job, slot, captured, day), name="close-refresh", daemon=False).start()
             return dict(self.state), 202
 
-    def run(self, started, job, slot, captured):
-        day = started.date().isoformat()
+    def run(self, started, job, slot, captured, day=None):
+        day = day or started.date().isoformat()
         state = {"state": "error", "day": day, "error": "刷新未完成，请查看启动工作台的终端。"}
         try:
             with TemporaryDirectory(prefix="market-refresh-") as directory:
@@ -169,7 +205,9 @@ class ArchiveRefresh:
                 output = (ROOT if self.path == DATABASE.resolve() else self.path.parent) / "index.html"
                 command = [sys.executable, "-m", "market_ladder", "refresh", "--db", str(self.path),
                            "--output", str(output), "--progress-file", str(self.progress_file), "--skip-details"]
-                if job == "verify":
+                if job == "repair":
+                    command.extend(["--day", day, "--verify-close", "--skip-push"])
+                elif job == "verify":
                     command.append("--verify-close")
                 elif job == "lhb":
                     command.append("--skip-push")
@@ -203,7 +241,7 @@ class ArchiveRefresh:
                     self.lhb_attempted = None
                 if job != "lhb":
                     self.retry = started + dt.timedelta(minutes=15) if state["state"] in ("error", "deferred") else None
-                self.state = state
+                self.state = dict(state, requestDate=started.date().isoformat())
 
     def queue_details(self, day, provisional):
         key = day, provisional
@@ -228,6 +266,8 @@ class ArchiveRefresh:
                 continue
             with self.gate:
                 edition = self.current(now)
+                if self.state.get("day", now.date().isoformat()) != now.date().isoformat():
+                    edition = self.archived_edition(now.date().isoformat())
                 plan = scheduled_job(now, edition, self.state, self.retry, self.lhb_attempted,
                                      read_excluded_codes(EXCLUDED_STOCKS))
             if plan is not None:

@@ -176,7 +176,113 @@ $('lhb-clear').addEventListener('click', () => {
   renderSeatBoard(selected());
 });
 
+// A historical weekly input can affect every later archived temperature.
+const pendingAttention = new Map();
+
+function syncAttention(session) {
+  const day=session?.date, entry=pendingAttention.get(day);
+  if (!entry) return;
+  if (!entry.request) {
+    entry.request=workbenchRequest('/attention?'+new URLSearchParams({day})).then(view=>{
+      if (entry!==pendingAttention.get(day)) return;
+      pendingAttention.delete(day);
+      session.marketAttention=view;
+      if (selected()===session) renderAttention(session);
+    }).catch(error=>{
+      entry.request=null;
+      if (selected()===session && entry===pendingAttention.get(day))
+        $('attention-message').textContent='指数已保存，温度计更新失败：'+error.message;
+    });
+  }
+  return entry.request;
+}
+
+const attentionTones={'情绪过热':'hot','冰点试错':'warm','地量磨底':'cool','退潮初段':'cool','常规震荡':'neutral'};
+const attentionFields=[['attention-wechat','wechat_index'],['attention-douyin','douyin_index']];
+const attentionNumber=v=>Number.isFinite(v)?v.toLocaleString('zh-CN'):'·';
+let attentionSaving=false;
+
+function attentionSaveState(){
+  $('attention-save').disabled=attentionSaving || ![...attentionFields.map(([id])=>$(id).value),$('attention-note').value.trim()].some(v=>v!=='');
+}
+
+function fillAttention(day,row={}){
+  $('attention-day').value=day;
+  for(const [id,key] of attentionFields){
+    $(id).value=row[key] ?? '';
+    $(id.replace('attention-','attention-clear-')).hidden=row[key]==null;
+  }
+  $('attention-note').value=row.note || '';
+  attentionSaveState();
+}
+
+function renderAttention(session) {
+  const a=session?.marketAttention || {}, pctile=v=>Number.isFinite(v)?(v*100).toFixed(1)+'%':'·';
+  const status=a.status || '沉淀中', badge=(label,tone)=>'<span class="signal-badge" data-tone="'+tone+'">'+esc(label)+'</span>';
+  $('attention-state').textContent=status;
+  $('attention-state').setAttribute('data-tone',attentionTones[status] || 'neutral');
+  $('attention-progress').textContent='热度 '+(a.hotDays || 0)+'/20 日 · 微信 '+(a.wechatWeeks || 0)+'/8 周'+(a.wechatConfirmation?' · 微信低位印证':'');
+  const fields=[
+    ['两市成交额 · 250日分位',pctile(a.amount_pct250),'60日分位 '+pctile(a.amount_pct60),a.amountSignal?badge(a.amountSignal,'neutral'):''],
+    ['成交额 / 近250日峰值',pctile(a.amount_peak_ratio),'换手中位数 '+(Number.isFinite(a.median_turnover)?a.median_turnover.toFixed(2)+'%':'·')],
+    ['场内 Top20 绝对热度',attentionNumber(a.hot_top20_sum),a.heatNote || (a.hotDays || 0)+' 个交易日 · '+(a.hot_source || '暂无采样')],
+    ['最近微信指数',attentionNumber(a.latestWechat),(a.wechatDay || '尚无记录')+' · '+(a.wechatWeeks || 0)+' / 8 周']
+  ];
+  $('attention-metrics').innerHTML=fields.map(([k,v,hint,signal])=>'<div><small>'+esc(k)+'</small><strong>'+esc(v)+'</strong><small>'+esc(hint)+' '+(signal||'')+'</small></div>').join('');
+  $('attention-entry').hidden=!served;
+  const history=a.recentWechat || [];
+  $('attention-recent').innerHTML=history.map(r=>'<li><time>'+esc(r.day)+'</time><strong>微信 '+attentionNumber(r.wechat_index)+'</strong>'+
+    (r.douyin_index!=null?'<span>抖音 '+attentionNumber(r.douyin_index)+'</span>':'')+
+    (r.note?'<span>'+esc(r.note)+'</span>':'')+(served?'<button type="button" class="reset action-ghost" data-week="'+esc(r.day)+'">修正</button>':'')+'</li>').join('') || '<li>暂无周度微信记录</li>';
+  if ($('attention-day').getAttribute('data-archive')!==session?.date) {
+    $('attention-day').setAttribute('data-archive',session?.date || '');
+    fillAttention(session?.date || '',a);
+    $('attention-message').textContent='';
+  }
+  return syncAttention(session);
+}
+
+function editAttentionDay(day){
+  const recent=selected()?.marketAttention?.recentWechat || [];
+  const record=recent.find(r=>r.day===day) || data.find(s=>s.date===day)?.marketAttention;
+  fillAttention(day, record);
+}
+
+$('attention-day').addEventListener('change',()=>editAttentionDay($('attention-day').value));
+$('attention-recent').addEventListener('click',e=>{
+  const day=e.target.closest('[data-week]')?.dataset.week;
+  if (day && served) { $('attention-entry').open=true; editAttentionDay(day); $('attention-wechat').focus(); }
+});
+$('attention-form').addEventListener('input',attentionSaveState);
+
+async function saveAttention(body) {
+  if (attentionSaving) return;
+  attentionSaving=true; attentionSaveState();
+  try {
+    const a=await workbenchRequest('/attention-manual',body);
+    const archive=data.find(s=>s.date===a.day);
+    if (archive) archive.marketAttention=a;
+    pendingAttention.delete(a.day);
+    for (const row of data) if (row.date>a.day) pendingAttention.set(row.date,{});
+    if ($('attention-day').value===a.day) fillAttention(a.day,a);
+    $('attention-message').textContent='已记录 '+a.day;
+    await renderAttention(selected());
+  } catch(error) { $('attention-message').textContent=error.message; }
+  finally {attentionSaving=false;attentionSaveState();}
+}
+
+for (const [id,key] of attentionFields) $(id.replace('attention-','attention-clear-')).addEventListener('click',()=>
+  saveAttention({day:$('attention-day').value,[key]:null}));
+$('attention-form').addEventListener('submit',async event=>{
+  event.preventDefault();
+  const body={day:$('attention-day').value};
+  for (const [id,key] of attentionFields) if ($(id).value!=='') body[key]=Number($(id).value);
+  if ($('attention-note').value.trim()) body.note=$('attention-note').value.trim();
+  if (Object.keys(body).length>1) await saveAttention(body);
+});
+
 function renderResearch(session) {
+  renderAttention(session);
   renderSeatBoard(session);
   const p=session?.pulse;
   const currentIndex=p?.index||{};
@@ -234,7 +340,7 @@ function drawReviewIndex() {
   if (!researchChart.api) {
     researchChart.api=lib.createChart(container,{width:container.clientWidth,height:container.clientHeight,layout,
       grid:{vertLines:{visible:false},horzLines:{color:palette.line}},rightPriceScale:{entireTextOnly:true,scaleMargins:{top:.19,bottom:.13},minimumWidth:68},
-      timeScale:{timeVisible:false,secondsVisible:false,tickMarkFormatter:time=>typeof time==='number' ?
+      timeScale:{timeVisible:false,secondsVisible:false,fixLeftEdge:true,fixRightEdge:true,tickMarkFormatter:time=>typeof time==='number' ?
         new Date(time*1000).toLocaleTimeString('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'}) : null}});
     researchChart.series=researchChart.api.addLineSeries({color:palette.price,lineWidth:2,priceLineVisible:false});
   }

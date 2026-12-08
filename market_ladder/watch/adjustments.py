@@ -4,8 +4,9 @@ import datetime as dt
 import json
 import unicodedata
 
+from market_ladder.core.retention import decode_archive
 from market_ladder.feeds.market import SHANGHAI, decimal, limit_price, market_board, risky_name
-from market_ladder.watch.selector import quote_change
+from market_ladder.watch.selector import CLUSTER_ROLE, quote_change
 
 MANUAL_SECTOR = "focus:手动自选"
 MANUAL_ROLE = "手动自选"
@@ -44,7 +45,7 @@ def read_pool(db, excluded_codes, *, source=None, target=None, adjusted=True):
             "SELECT symbol,action,payload FROM watch_adjustment WHERE target_day=? ORDER BY rowid", (pool["targetDate"],))
             if symbol[2:] not in excluded_codes}
         automatic = {row["symbol"]: row for row in pool["stocks"]}
-        extensions = [dict(watch_style(edit),pinned=True) for symbol,(action,edit) in edits.items()
+        extensions = [dict(watch_style(edit),pinned=True,extensionSeat=True) for symbol,(action,edit) in edits.items()
                       if action=="add" and symbol not in automatic]
         if len(extensions) > EXTENSION_POOL_LIMIT:
             pool.setdefault("issues", []).append(f"扩展席位仅监控先加入的 {EXTENSION_POOL_LIMIT} 只，"
@@ -59,6 +60,19 @@ def read_pool(db, excluded_codes, *, source=None, target=None, adjusted=True):
             ordered = manual + regular
         ordered.sort(key=lambda row: (not row.get("pinned"), row.get("primaryRole") not in CATALYST_ROLES))
         pool["stocks"] = ordered
+        sector_map = {g["key"]:g for g in pool["sectors"]}
+        for row in ordered:
+            for key,name in edits.get(row["symbol"],(None,{}))[1].get("clusterTags",{}).items():
+                if key not in sector_map:
+                    group = {"key":key,"name":name,"kind":"cluster","count":0,"codes":[]}
+                    pool["sectors"].append(group)
+                    sector_map[key] = group
+                if row["symbol"] not in sector_map[key]["codes"]:
+                    sector_map[key]["codes"].append(row["symbol"])
+                if not any(tag["sector"] == key for tag in row.get("tags",())):
+                    row.setdefault("tags",[]).append({"sector":key,"role":CLUSTER_ROLE})
+        if any(tag["role"] == CLUSTER_ROLE for row in ordered for tag in row.get("tags", ())):
+            pool["roles"] = list(dict.fromkeys([*pool.get("roles", ()), CLUSTER_ROLE]))
         for role in (MANUAL_ROLE, CATALYST_ROLE, DEEPSEEK_ROLE):
             codes = [item["symbol"] for item in ordered if any(tag["role"]==role for tag in item.get("tags",()))]
             if codes:
@@ -110,7 +124,7 @@ def lookup_watch_stocks(db, excluded, target, query):
         JOIN session ON session.day=pool.source_day WHERE pool.target_day=?""", (target,)).fetchone()
     if not found:
         return []
-    session = json.loads(found[0])
+    session = decode_archive(db, found[0])
     matches = []
     for symbol, quote in (session.get("observationQuotes") or {}).items():
         name = quote.get("name") or ""
@@ -152,6 +166,10 @@ def write_watch_adjustment(db, excluded, target, code, action, *, live_quote=Non
     existing = (saved[0],json.loads(saved[1]) if saved[1] else {}) if saved else None
     if action == "unpin":
         if existing and existing[0] == "pin":
+            if clusters := existing[1].get("clusterTags"):
+                db.execute("UPDATE watch_adjustment SET action='tag',payload=? WHERE target_day=? AND symbol=?",
+                           (json.dumps({"clusterTags":clusters},ensure_ascii=False),target,symbol))
+                return
             db.execute("DELETE FROM watch_adjustment WHERE target_day=? AND symbol=?", (target,symbol))
         return
     payload = None
@@ -161,7 +179,7 @@ def write_watch_adjustment(db, excluded, target, code, action, *, live_quote=Non
         if not present and not in_technical:
             technical = {row["symbol"] for row in original.get("stocks", ())}
             if sum(row["symbol"] not in technical for row in current["stocks"]) >= EXTENSION_POOL_LIMIT:
-                raise ValueError(f"手动自选、盘前催化与 DS 研判共用的 {EXTENSION_POOL_LIMIT} 个扩展席位已满，请先移出一只扩展股票")
+                raise ValueError(f"手动自选、轮动核心、盘前催化与 DS 研判共用的 {EXTENSION_POOL_LIMIT} 个扩展席位已满，请先移出一只扩展股票")
         specialized = role in CATALYST_ROLES
         if role == MANUAL_ROLE and present and present.get("primaryRole") in CATALYST_ROLES:
             return
@@ -175,7 +193,7 @@ def write_watch_adjustment(db, excluded, target, code, action, *, live_quote=Non
             action = "pin"
         else:
             entry = db.execute("SELECT payload FROM session WHERE day=?", (current["sourceDate"],)).fetchone()
-            session = json.loads(entry[0]) if entry else {}
+            session = decode_archive(db, entry[0]) if entry else {}
             quote = (session.get("observationQuotes") or {}).get(symbol) or (session.get("marketQuotes") or {}).get(symbol) or {}
             if not watch_prices(session,symbol,quote) and live_quote and target == (today or dt.datetime.now(SHANGHAI).date().isoformat()):
                 reference = decimal(live_quote.get("previous"))
@@ -196,10 +214,51 @@ def write_watch_adjustment(db, excluded, target, code, action, *, live_quote=Non
     elif action == "pin" and existing:
         if existing[0]=="add" or existing[1].get("primaryRole") in CATALYST_ROLES:
             return
+    if action in {"add","pin"} and existing and existing[1].get("clusterTags"):
+        payload = {**(payload or {}), "clusterTags":existing[1]["clusterTags"]}
     encode = lambda value: json.dumps(value,ensure_ascii=False) if value else None
     db.execute("""INSERT INTO watch_adjustment VALUES(?,?,?,?)
                   ON CONFLICT(target_day,symbol) DO UPDATE SET action=excluded.action,payload=excluded.payload""",
                (target,symbol,action,encode(payload)))
+
+
+def add_cluster_watch(db, excluded, target, key, code=None):
+    """Attach a dated basket to the same manual seats, atomically for a three-stock add."""
+    with db:
+        db.execute("BEGIN IMMEDIATE")
+        current = read_pool(db,excluded,target=target)
+        if not current or not isinstance(key,str):
+            raise ValueError("该交易日暂无产业簇观察池")
+        found = db.execute("SELECT payload FROM rotation_day WHERE day=? AND group_key=?",
+                           (current["sourceDate"],key)).fetchone()
+        group = json.loads(found[0]) if found else {}
+        if not group:
+            raise ValueError("该日没有这个动态板块")
+        members = group["members"]  # Archived liquidity order is also the order shown in the matrix.
+        if code is not None:
+            members = [m for m in members if m["code"]==code]
+        archived = db.execute("SELECT payload FROM session WHERE day=?",(current["sourceDate"],)).fetchone()
+        session = decode_archive(db, archived[0]) if archived else {}
+        quotes = {**(session.get("marketQuotes") or {}), **(session.get("observationQuotes") or {})}
+        eligible = [m for m in members if m["code"] not in excluded and m.get("change") is not None
+                    and watch_prices(session,m["symbol"],quotes.get(m["symbol"],{}))]
+        if not eligible:
+            raise ValueError("没有通过当日行情及风险过滤的核心股")
+        present = {r["symbol"] for r in current["stocks"]}
+        for member in eligible[:3]:
+            symbol = member["symbol"]
+            if symbol not in present:
+                write_watch_adjustment(db,excluded,target,member["code"],"add")
+            saved = db.execute("SELECT action,payload FROM watch_adjustment WHERE target_day=? AND symbol=?",
+                               (target,symbol)).fetchone()
+            action,payload = (saved[0],json.loads(saved[1] or "{}")) if saved else ("tag",{})
+            if symbol not in present and action == "add":
+                payload.update(primaryRole=CLUSTER_ROLE, tags=[])
+            payload.setdefault("clusterTags",{})["cluster:"+key] = group["name"]
+            db.execute("""INSERT INTO watch_adjustment VALUES(?,?,?,?)
+                ON CONFLICT(target_day,symbol) DO UPDATE SET action=excluded.action,payload=excluded.payload""",
+                       (target,symbol,action,json.dumps(payload,ensure_ascii=False)))
+        return read_pool(db,excluded,target=target)
 
 
 def undo_special_watch(db, target, symbol, origin):

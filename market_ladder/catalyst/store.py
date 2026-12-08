@@ -3,6 +3,7 @@
 import datetime as dt
 import json
 
+from market_ladder.core.retention import decode_archive
 PHASES = ("evening", "0850", "0905", "0915", "manual")
 MANUAL_RESULT = "盘前催化扫描结果 "
 
@@ -40,7 +41,7 @@ def cached_event(db, item):
 
 def archived(db, day):
     row = db.execute("SELECT payload FROM session WHERE day=?", (day,)).fetchone()
-    return json.loads(row[0]) if row else {}
+    return decode_archive(db, row[0]) if row else {}
 
 
 def recent_leaders(db, end):

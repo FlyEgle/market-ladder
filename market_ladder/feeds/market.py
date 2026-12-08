@@ -54,6 +54,11 @@ def limit_price(reference, symbol):
     return price_tick(max(reference + PENNY, price_tick(reference * (1 + rate))))
 
 
+def lower_price(reference, symbol):
+    rate = Decimal(".20") if growth_board(symbol) else Decimal(".10")
+    return price_tick(min(reference - PENNY, reference * (1 - rate)))
+
+
 def risky_name(name):
     normalized = str(name or "").upper().replace(" ", "").replace("　", "")
     normalized = re.sub(r"^(?:XD|XR|DR)+", "", normalized)

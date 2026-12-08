@@ -6,17 +6,17 @@ from statistics import median
 from market_ladder.feeds.market import SHANGHAI, growth_board, market_board
 from market_ladder.review.sectors import rank_groups
 
+from market_ladder.limit import floor
+from market_ladder.limit.rotation import live_sectors
+from market_ladder.limit.hours import clock, closing_auction
+
 SEALED = {"封板","回封","封板收盘"}
 BROKEN = {"开板","炸板收盘"}
 FINAL = {"封板收盘","炸板收盘"}
 
 
-def clock(stamp):
-    return dt.datetime.fromtimestamp(stamp,SHANGHAI).strftime("%H:%M:%S") if stamp is not None else None
-
-
 class Radar:
-    def __init__(self,day,universe,groups,previous):
+    def __init__(self,day,universe,groups,previous,floor_meta=None):
         self.day,self.universe,self.groups,self.previous = day,universe,groups,previous
         self.concepts = defaultdict(list)
         self.concept_sizes = {}
@@ -35,6 +35,43 @@ class Radar:
         self.polled = {}
         self.events = []
         self.dirty = set()
+        self.floor_meta = floor_meta or {}
+        self.floor_rows = {}
+        self.baskets = []
+        self.market_medians = {}
+        self.floor_dirty = set()
+        self.floor_watched = {s for s, m in self.floor_meta.items() if "观察池" in m.get("labels", ())}
+        self.floor_risks = {s for s, m in self.floor_meta.items() if m.get("riskBlocked")}
+
+    def floor_identity(self, symbol):
+        meta = self.floor_meta.get(symbol, {})
+        labels = [label for label in meta.get("labels", ()) if label != "观察池"]
+        if symbol in self.floor_watched:
+            labels.append("观察池")
+        return dict(labels=labels, prominent=bool(labels),
+                    riskBlocked=bool(meta.get("archiveRisk", meta.get("riskBlocked")) or symbol in self.floor_risks))
+
+    def update_floor_identity(self, watched, risks):
+        self.floor_watched, self.floor_risks = watched, risks
+        for symbol, row in self.floor_rows.items():
+            identity = self.floor_identity(symbol)
+            if any(row.get(key) != val for key, val in identity.items()):
+                row.update(identity)
+                self.floor_dirty.add(symbol)
+
+    def floor_quote(self, q, now, closing):
+        symbol = q["symbol"]
+        if q.get("lower") is None or (symbol not in self.floor_rows and not q.get("down_book")):
+            return
+        if symbol not in self.floor_rows:
+            if closing:
+                return
+            self.floor_rows[symbol] = {**floor.floor_row(symbol,self.universe[symbol],self.concepts[symbol]),
+                                       **self.floor_identity(symbol)}
+        row = self.floor_rows[symbol]
+        floor.observe(row, q, now, clock(now), clock(q["stamp"]),
+                      self.floor_meta.get(symbol, {}).get("previousAmount"), self.events, closing=closing)
+        self.floor_dirty.add(symbol)
 
     def row(self,symbol):
         if symbol not in self.rows:
@@ -46,7 +83,7 @@ class Radar:
         return self.rows[symbol]
 
     def transition(self,row,state,now,source):
-        if row["state"]==state or row["state"] in FINAL:
+        if row["state"]==state or (row["state"] in FINAL and state not in FINAL):
             return
         row["state"]=state
         if state=="触板":
@@ -65,6 +102,11 @@ class Radar:
             self.transition(row,"回封" if row["state"]=="开板" else "封板",now,source)
 
     def quote(self,q,now,*,closing=False):
+        if q.get("stamp") is None or closing_auction(now) or closing_auction(q["stamp"]):
+            return
+        closing = closing or clock(now) >= "15:00:00"
+        if closing and (clock(now) < "15:00:00" or clock(q["stamp"]) < "15:00:00"):
+            return
         s=q["symbol"]
         prior=self.quotes.get(s,{})
         if s not in self.universe or now<prior.get("received",0) or q["stamp"]<prior.get("stamp",0):
@@ -74,7 +116,9 @@ class Radar:
             self.down.add(s)
         else:
             self.down.discard(s)
-        if q["change"] >= (10 if growth_board(s) else 5):
+        self.floor_quote(q, now, closing)
+        track_floor = s in self.floor_rows or s in self.provider_down or q["down"]
+        if (track_floor and not self.floor_identity(s)["riskBlocked"]) or q["change"] >= (10 if growth_board(s) else 5):
             self.hot.add(s)
         elif s not in self.rows:
             self.hot.discard(s)
@@ -83,13 +127,25 @@ class Radar:
         if not hit and q["high"]!=q["upper"] and s not in self.rows:
             return
         row=self.row(s)
-        if row["state"] in FINAL:
+        if row["state"] in FINAL and not closing:
             return
         self.hot.add(s)
         self.dirty.add(s)
         row.update({k:v for k,v in q.items() if k in ("close","previous","upper","change","amount","turnover","floatCap") and v is not None})
         row["ownSeen"]=row["ownSeen"] or now
         row.update(updated=now,lastBook=now,bookAtLimit=hit and q["book"] is not False,source=q["source"])
+        if closing:
+            # The executed closing price is final even when both sides of the book are empty.
+            if (not hit and row["first_seal"] is None and row["open_count"] == 0
+                    and row["state"] not in SEALED | BROKEN
+                    and row.get("eastClose", {}).get("state") != "broken"):
+                # The daily high proves a touch, but gives neither a seal nor a touch time.
+                row.update(state="触板", quoteCloseState="触板", seal_now=0)
+                return
+            terminal = "封板收盘" if hit else "炸板收盘"
+            row["quoteCloseState"] = terminal
+            self.transition(row, terminal, now, q["source"])
+            return
         if row["state"]=="未触板":
             self.transition(row,"触板",now,q["source"])
         if auction and hit and q.get("open") in (None,0,q["upper"]) and not row.get("auctionLimit"):
@@ -116,14 +172,21 @@ class Radar:
                 if row["state"] in SEALED:
                     row["open_count"]+=1
                     self.transition(row,"开板",now,q["source"])
-        if closing and clock(q["stamp"])>="15:00:00":
-            self.transition(row,"封板收盘" if hit and q["book"] is not False else "炸板收盘",now,q["source"])
 
     def pool(self,kind,entries,now,*,closing=False,source="东财"):
-        entries={s:v for s,v in entries.items() if s in self.universe}
+        if closing_auction(now) or (closing and clock(now) < "15:00:00"):
+            return
+        closing = closing or clock(now) >= "15:00:00"
+        entries={s:v for s,v in entries.items() if s in self.universe and
+                 (v.get("stamp") is None or not closing_auction(v["stamp"]))}
         self.polled[kind]=now
         if kind=="down":
             self.provider_down=set(entries)
+            self.hot.update(s for s in entries if not self.floor_identity(s)["riskBlocked"])
+            if closing:
+                for s in entries.keys() & self.floor_rows.keys():
+                    floor.settle(self.floor_rows[s], True, now, source, self.events)
+                    self.floor_dirty.add(s)
             return
         if kind=="yesterday":
             self.prior_quotes={s:r["change"] for s,r in entries.items() if r.get("change") is not None}
@@ -136,45 +199,51 @@ class Radar:
             self.hot.add(s)
             row.update({k:v for k,v in e.items() if k in ("industry","floatCap","turnover","providerLevel") and v is not None})
             if closing:
-                row["eastClose"]={"state":kind,"openTimes":e.get("zbc"),"firstSeal":clock(e.get("fbt"))}
-            if kind=="broken" and row["state"]=="触板" and (s in self.pending or row.get("unconfirmedRetreat")):
-                # An aggregate broken-pool count cannot timestamp or confirm a
-                # seal during the brief retreat that the local book observed.
+                terminal = "封板收盘" if kind == "sealed" else "炸板收盘"
+                row["eastClose"] = {"state":kind,"openTimes":e.get("zbc"),"firstSeal":clock(e.get("fbt"))}
+                if e.get("fbt") and (kind == "sealed" or e.get("zbc") or row["first_seal"]):
+                    row["fbt"] = row["first_seal"] = e["fbt"]
+                own_close = row.get("quoteCloseState")
+                if own_close in (None, terminal) or (own_close == "触板" and kind == "broken"):
+                    row.update({k:e[k] for k in ("amount","change","close") if e.get(k) is not None})
+                    if e.get("zbc") is not None:
+                        row["open_count"] = int(e["zbc"])
+                    if kind == "sealed":
+                        row["last_seal"] = e.get("lbt") or row["last_seal"]
+                        if e.get("fund") is not None:
+                            row["seal_now"] = e["fund"]
+                            row["seal_peak"] = max(row["seal_peak"] or 0,e["fund"])
+                    else:
+                        row["seal_now"] = 0
+                    self.transition(row, terminal, now, source+"收盘池")
                 row["updated"] = max(row["updated"],now)
-                if closing:
-                    self.transition(row,"炸板收盘",now,source+"收盘池")
                 continue
-            if e.get("fbt") and (kind=="sealed" or e.get("zbc") or row["state"] in SEALED):
-                row["fbt"]=e["fbt"]
-                if row["first_seal"] or closing or e.get("zbc"):
-                    row["first_seal"]=row["fbt"]
-            if closing:
-                if row["state"]=="未触板":
-                    # A closing list attests to the final state, never an observed intraday transition.
-                    row.update({k:v for k,v in e.items() if k in ("amount","change","close") and v is not None})
-                    row.update(open_count=int(e.get("zbc") or 0),
-                               last_seal=e.get("lbt") if kind=="sealed" else None,
-                               seal_now=e.get("fund") if kind=="sealed" else 0,
-                               seal_peak=e.get("fund") if kind=="sealed" else None,updated=now)
-                    self.transition(row,"封板收盘" if kind=="sealed" else "炸板收盘",now,source+"收盘池")
-                    continue
             if row["state"] in FINAL:
                 continue
+            if kind=="broken" and row["state"]=="触板" and (s in self.pending or row.get("unconfirmedRetreat")):
+                row["updated"] = max(row["updated"],now)
+                continue
+            if e.get("fbt") and (kind=="sealed" or e.get("zbc") or row["state"] in SEALED):
+                row["fbt"] = e["fbt"]
+                if row["first_seal"] or e.get("zbc"):
+                    row["first_seal"] = e["fbt"]
             if row["state"]=="未触板":
                 self.transition(row,"触板",now,source)
             # A recent price observation wins over a periodically refreshed pool.
-            recent = not closing and 0<=now-row.get("lastBook",0)<=7
-            if not recent:
-                row.update({k:v for k,v in e.items() if k in ("amount","change","close") and v is not None})
+            ttl = 25 if row.get("source") == "腾讯" else 7
+            recent = 0 <= now-row.get("lastBook",0) <= ttl
+            if recent:
+                continue
+            row.update({k:v for k,v in e.items() if k in ("amount","change","close") and v is not None})
             opens=int(e.get("zbc") or 0)
             if kind=="sealed":
                 reported = e.get("lbt") or row["fbt"] or row["first_seal"]
-                if (not recent or row.get("bookAtLimit")) and (closing or reported and 6<=now-reported):
+                if reported and 6 <= now-reported:
                     self.seal(row,now,source,reported or now)
-                    if e.get("fund") is not None and not recent:
+                    if e.get("fund") is not None:
                         row["seal_now"]=e["fund"]
                         row["seal_peak"]=max(row["seal_peak"] or 0,e["fund"])
-            elif not recent or not row.get("bookAtLimit"):
+            else:
                 # Pool membership alone can also mean a brief touch. A reported
                 # break count or a previously confirmed seal establishes a break.
                 if row["state"] in SEALED or opens > 0:
@@ -183,8 +252,7 @@ class Radar:
                     self.transition(row,"开板",now,source)
             row["open_count"]=max(row["open_count"],opens)
             row["updated"]=max(row["updated"],now)
-            if closing and not recent:
-                self.transition(row,"封板收盘" if kind=="sealed" else "炸板收盘",now,source+"收盘池")
+
 
     def snapshot(self,now):
         sealed,broken=[],[]
@@ -218,7 +286,9 @@ class Radar:
         changes={s:(self.quotes[s]["change"] if s in self.quotes and (s not in self.prior_quotes or
                     self.quotes[s]["received"]>=self.polled.get("yesterday",0)) else self.prior_quotes.get(s)) for s in self.previous}
         changes=[v for v in changes.values() if v is not None]
-        height=max((r["board_level"] for r in self.rows.values()),default=0)
+        confirmed = [r for r in self.rows.values() if r["first_seal"] is not None]
+        highest_pool = confirmed or self.rows.values()
+        height = max((r["board_level"] for r in highest_pool), default=0)
         down=set(self.provider_down)
         for s,q in self.quotes.items():
             if q["received"]>=self.polled.get("down",0):
@@ -226,14 +296,17 @@ class Radar:
                 else: down.discard(s)
         touched=len(sealed)+len(broken)
         metrics={"asOf":now,"touched":touched,"sealed":len(sealed),"down":len(down) if self.polled.get("down") or self.quotes else None,
-                 "confirmedHeight":max((r["board_level"] for r in self.rows.values() if r["first_seal"]),default=0),
+                 "confirmedHeight":height if confirmed else 0,
                  "broken":len(broken),"blowRate":len(broken)/touched if touched else None,
                  "premium":sum(changes)/len(changes) if changes else None,"premiumSamples":len(changes),
                  "previousCount":len(self.previous),"promotion":sum(r["symbol"] in self.previous for r in sealed)/len(self.previous) if self.previous else None,
-                 "highest":[{"symbol":s,"name":r["name"],"level":height,"state":r["state"]} for s,r in self.rows.items() if r["board_level"]==height],
+                 "highest":[{"symbol":r["symbol"],"name":r["name"],"level":height,"state":r["state"]} for r in highest_pool if r["board_level"]==height],
                  "delaySamples":len(offsets),"medianSeenMinusFbt":median(offsets) if offsets else None,
                  "p95AbsoluteSeenMinusFbt":sorted(abs(x) for x in offsets)[int(.95*(len(offsets)-1))] if offsets else None}
-        return {"date":self.day,"captured":dt.datetime.fromtimestamp(now,SHANGHAI).isoformat(timespec="seconds"),
+        floors, floor_watch, floor_metrics = floor.snapshot(self.floor_rows.values(), now)
+        metrics.update(floor_metrics)
+        return {"date":self.day,"floors":floors,"floorWatch":floor_watch,"captured":dt.datetime.fromtimestamp(now,SHANGHAI).isoformat(timespec="seconds"),
                 "updated":now,"stocks":sealed,"broken":broken,"metrics":metrics,"groups":groups,"sectors":timeline,
+                "liveSectors":live_sectors(self,now),
                 "coverage":{"expected":len(self.universe),"quotes":len(self.quotes)},"poolAt":dict(self.polled),
                 "issues":[],"sources":{},"liveRadar":True}

@@ -1,6 +1,7 @@
 import datetime as dt
 import json
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
@@ -11,7 +12,8 @@ from market_ladder.core.time_utils import SHANGHAI
 from market_ladder.feeds.limit_radar import EastPools, MarketBooks, ScanRing, book
 from market_ladder.limit.alerts import notices
 from market_ladder.limit.engine import Radar
-from market_ladder.limit.runner import phase
+from market_ladder.limit.hours import closing_auction
+from market_ladder.limit.runner import phase, run_day
 from market_ladder.limit.seats import adjust, extend_pool
 from market_ladder.limit.store import add_close_groups, flush, reconcile, report, restore, update_archived_groups
 from market_ladder.sprite.engine import Tape
@@ -39,6 +41,12 @@ def radar(count=1):
 
 
 class RadarTests(unittest.TestCase):
+    def test_old_close_and_unpublished_frame_have_live_sector_list(self):
+        self.assertEqual(report(self.db,STAMP)["liveSectors"],[])
+        with self.db:
+            self.db.execute("INSERT INTO limit_radar_day VALUES(?,?)",(STAMP,json.dumps({"metrics":{},"status":"收盘核验"})))
+        self.assertEqual(report(self.db,STAMP)["liveSectors"],[])
+
     def setUp(self):
         self.db=open_database(Path(":memory:"))
         self.addCleanup(self.db.close)
@@ -63,16 +71,52 @@ class RadarTests(unittest.TestCase):
                     r.quote({**quote(t+delta),"book":False},t+delta)
                 self.assertEqual((row["state"],row["open_count"]),("开板",1))
 
-    def test_unsealed_touch_only_finalizes_as_broken_at_close(self):
-        r = radar()
-        t = at("14:59:53")
+    def test_touch_only_excluded_until_close_pool_confirms_in_either_arrival_order(self):
+        t = at("14:56:53")
+        end = at("15:00:00")
+        for order in ((), ("quote","pool"), ("pool","quote")):
+            with self.subTest(order=order):
+                r = radar(2)
+                other = "sh600001"
+                r.quote(quote(t-6,other),t-6)
+                r.quote(quote(t,other),t)
+                r.quote(quote(t),t)
+                r.quote(quote(t+3,hit=False),t+3)
+                for i, source in enumerate(order or ("quote",)):
+                    if source == "quote":
+                        r.quote(quote(end+i,hit=False),end+i,closing=True)
+                    else:
+                        r.pool("broken",{S:{"zbc":0}},end+i,closing=True)
+                f = r.snapshot(end+2)
+                self.assertEqual({r["symbol"] for r in f["broken"]}, {S} if order else set())
+                self.assertEqual(f["metrics"]["blowRate"], .5 if order else 0)
+                self.assertEqual(r.rows[S]["state"], "炸板收盘" if order else "触板")
+                self.assertEqual(sum(e["kind"]=="炸板收盘" for e in r.events), int(bool(order)))
+                self.assertEqual(r.rows[S]["open_count"],0)
+                self.assertIsNone(r.rows[S]["first_seal"])
+
+    def test_highest_and_alert_follow_confirmed_seals_including_a_break(self):
+        r = radar(3)
+        t = at("10:00:00")
+        higher, tied = "sh600001","sh600002"
+        r.previous.update({higher:5, tied:2})
+        for symbol in (higher,tied):
+            r.quote(quote(t,symbol),t)
+        before = r.snapshot(t)["metrics"]
+        self.assertEqual([x["symbol"] for x in before["highest"]],[higher])
+        self.assertEqual(before["confirmedHeight"],0)
         r.quote(quote(t),t)
-        r.quote(quote(t+3,hit=False),t+3,closing=True)
-        self.assertEqual(r.rows[S]["state"],"触板")
-        r.quote(quote(t+7,hit=False),t+7,closing=True)
-        self.assertEqual([e["kind"] for e in r.events],["触板","炸板收盘"])
-        self.assertEqual(r.rows[S]["open_count"],0)
-        self.assertIsNone(r.rows[S]["first_seal"])
+        r.quote(quote(t+6),t+6)
+        for offset, kind in ((9,"开板"),(72,"回封")):
+            if kind=="回封":
+                r.quote(quote(t+offset-6),t+offset-6)
+            r.quote(quote(t+offset,hit=kind=="回封"),t+offset)
+            frame = r.snapshot(t+offset)
+            self.assertEqual(frame["metrics"]["highest"],[dict(symbol=S,name="测试0",level=3,state=kind)])
+            self.assertEqual(frame["metrics"]["confirmedHeight"],3)
+            alerts = list(notices(frame,[r.events[-1]],before,set()))
+            self.assertTrue(any("高标" in line and kind in line for _,line in alerts))
+            before = frame["metrics"]
 
     def test_feishu_sentiment_waits_for_time_and_coverage_without_spending_daily_keys(self):
         r = radar()
@@ -162,17 +206,107 @@ class RadarTests(unittest.TestCase):
             r.quote(quote(t+sec,s,hit),t+sec)
         self.assertEqual((r.rows[s]["state"],r.rows[s]["open_count"]),("回封",1))
         r.quote(quote(at("14:59:59"),s,False),at("15:00:01"),closing=True)
-        self.assertEqual(r.rows[s]["state"],"开板")
+        self.assertEqual(r.rows[s]["state"],"回封")
         end=at("15:00:04")
         r.quote(quote(end,s,False),end,closing=True)
         self.assertEqual(r.rows[s]["state"],"炸板收盘")
         frame=r.snapshot(end)
         flush(self.db,r,{**frame,"ready":True})
         new=radar(2); restore(self.db,new)
-        self.assertEqual(new.rows[s]["open_count"],2)
+        self.assertEqual(new.rows[s]["open_count"],1)
         events=report(self.db,STAMP,timeline=True)["events"]
-        self.assertEqual([e["kind"] for e in events if e["symbol"]==s],["触板","封板","开板","回封","开板","炸板收盘"])
+        self.assertEqual([e["kind"] for e in events if e["symbol"]==s],["触板","封板","开板","回封","炸板收盘"])
         self.assertEqual(new.rows[S]["board_level"],3)
+
+    def test_closing_auction_freezes_books_pools_metrics_and_alerts(self):
+        r = radar()
+        before = at("14:56:40")
+        r.quote(quote(before,source="腾讯"),before)
+        r.quote(quote(before+18,source="腾讯"),before+18)
+        base = r.snapshot(before+18)
+        events = list(r.events)
+        for hms in ("14:57:00","14:57:03","14:59:40","14:59:59"):
+            now = at(hms)
+            r.quote({**quote(now,source="腾讯"), "book":False},now)
+            r.pool("broken",{S:{"zbc":9}},now)
+            r.pool("sealed",{S:{"fbt":before,"lbt":before}},now)
+            self.assertEqual(r.rows[S]["state"],"封板")
+            self.assertEqual(r.rows[S]["open_count"],0)
+            self.assertEqual(r.snapshot(now)["metrics"]["blowRate"],base["metrics"]["blowRate"])
+            self.assertEqual(r.events,events)
+            self.assertEqual(list(notices(r.snapshot(now),r.events,{}, {S})),[])
+        close = at("15:00:06")
+        r.quote(quote(at("14:59:40"),hit=False),close,closing=True)
+        r.pool("broken",{S:{"stamp":at("14:59:40"),"zbc":12}},close,closing=True)
+        self.assertEqual(r.rows[S]["state"],"封板")
+        r.quote({**quote(close),"book":False,"fund":None},close,closing=True)
+        r.pool("sealed",{S:{"fbt":before,"lbt":before,"zbc":2,"fund":3000000}},close+4,closing=True)
+        self.assertEqual((r.rows[S]["state"],r.rows[S]["open_count"],r.rows[S]["seal_now"]),
+                         ("封板收盘",2,3000000))
+        self.assertEqual([e["kind"] for e in r.events[len(events):]],["封板收盘"])
+
+    def test_tencent_18_second_books_take_precedence_over_both_pool_directions(self):
+        r=radar()
+        t=at("10:00:00")
+        for sec in (0,18):
+            r.quote(quote(t+sec,source="腾讯"),t+sec)
+        for sec in (27,35,43):
+            r.pool("broken",{S:{"zbc":4}},t+sec)
+        self.assertEqual((r.rows[S]["state"],r.rows[S]["open_count"]),("封板",0))
+        r.quote(quote(t+44,hit=False,source="腾讯"),t+44)
+        for sec in (52,61):
+            r.pool("sealed",{S:{"fbt":t,"lbt":t,"zbc":4}},t+sec)
+        self.assertEqual((r.rows[S]["state"],r.rows[S]["open_count"]),("开板",1))
+        for sec in (62,80):
+            r.quote(quote(t+sec,source="腾讯"),t+sec)
+        self.assertEqual([e["kind"] for e in r.events],["触板","封板","开板","回封"])
+        r.pool("broken",{S:{"zbc":2}},t+106)
+        self.assertEqual((r.rows[S]["state"],r.rows[S]["open_count"]),("开板",2))
+
+    def test_stock_alert_cooldown_survives_new_radar_and_suppresses_opposite_direction(self):
+        t=at("14:54:00")
+        for sec,kind in [(0,"开板"),(18,"回封"),(45,"开板"),(59,"回封"),(60,"回封")]:
+            r=radar()
+            frame=r.snapshot(t+sec)
+            event=dict(symbol=S,kind=kind,level=3,stamp=t+sec,name="样例")
+            flush(self.db,r,frame,notices(frame,[event],{},{S}))
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM sprite_alert_jobs").fetchone()[0],2)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM limit_radar_alert").fetchone()[0],2)
+
+    def test_noncontinuous_frames_cannot_emit_sentiment_or_delayed_turns(self):
+        r=radar()
+        for hms in ("09:25:05","11:31:00","14:57:00","15:00:00"):
+            t=at(hms)
+            frame=r.snapshot(t)
+            frame["metrics"].update(touched=100,blowRate=.919,premium=-3,premiumSamples=40,previousCount=40)
+            event=dict(kind="开板",symbol=S,name="样例",level=5,stamp=at("14:56:58"))
+            self.assertEqual(list(notices(frame,[event],{}, {S})),[])
+        for hms,expected in [("14:56:59","trade"),("14:57:00","closing_auction"),
+                             ("14:59:59","closing_auction"),("15:00:00","close")]:
+            self.assertEqual(phase(dt.datetime.fromtimestamp(at(hms),SHANGHAI)),expected)
+
+    def test_edge_cards_delivered_after_aggregation_and_dirty_auction_card_expires(self):
+        from market_ladder.sprite.alerts import AlertWorker
+        worker = AlertWorker.__new__(AlertWorker)
+        worker.day, worker.stocks = STAMP, {}
+        worker.channel = lambda: ("https://open.feishu.cn/open-apis/bot/v2/hook/test","")
+        worker.post = Mock(return_value=("sent",0))
+        for hms in ("11:29:58","11:30:00","14:56:58"):
+            t = at(hms)
+            r = radar()
+            flush(self.db, r, r.snapshot(t),[(hms,hms)])
+            worker.stage_cards(self.db,t+3)
+            worker.deliver_next(None,self.db,t+3)
+            self.assertEqual(self.db.execute("SELECT state FROM sprite_cards WHERE stamp=?",(t,)).fetchone(),("sent",))
+        # A dirty card staged by an older worker can already be pending when delivery resumes.
+        t = at("14:57:05")
+        self.db.execute("INSERT INTO sprite_cards VALUES(?,?,?,?,?)",(STAMP,"limit:dirty",t,"{}","pending"))
+        self.db.execute("""INSERT INTO sprite_card_delivery(day,id,recipient,due,priority)
+            SELECT day,'limit:dirty',recipient,?,0 FROM sprite_card_delivery LIMIT 1""",(t,))
+        worker.deliver_next(None,self.db,t+3)
+        self.assertEqual(self.db.execute("SELECT state FROM sprite_cards WHERE id='limit:dirty'").fetchone(),("expired",))
+        self.assertEqual(worker.post.call_count,3)
+        self.assertFalse(closing_auction(None))
 
     def test_gap_and_lunch_break_cannot_confirm_seal_or_backdate(self):
         r=radar()
@@ -184,6 +318,86 @@ class RadarTests(unittest.TestCase):
         self.assertEqual(r.rows[S]["state"],"封板")
         r.quote(quote(t-10,hit=False),t+1)
         self.assertEqual(r.rows[S]["state"],"封板")
+
+    def test_collector_flushes_pending_turn_using_last_session_frame_time(self):
+        from market_ladder.limit import runner
+        for hms in ("11:29:58","14:56:58"):
+            with self.subTest(hms=hms):
+                t = at(hms)
+                r = radar()
+                for when in (t-10,t-4):
+                    r.quote(quote(when),when)
+                flush(self.db,r)
+                instants = iter((t-1,t,t+3,t+86400))
+                wall = [t-1]
+                def advance(tz):
+                    wall[0] = next(instants)
+                    return dt.datetime.fromtimestamp(wall[0],tz)
+                dates = Mock(wraps=dt.datetime)
+                dates.now.side_effect = advance
+                timing = Mock(time=lambda:wall[0],monotonic=lambda:wall[0])
+                source = Mock(until=0)
+                books = Mock(tencent_next={})
+                books.batch.side_effect = [[quote(t-1)],[quote(t,hit=False)]]
+                pool = Mock()
+                pool.__enter__ = Mock(return_value=pool)
+                pool.__exit__ = Mock(return_value=False)
+                pool.submit.return_value.done.return_value = False
+                with (patch.object(runner,"dt",SimpleNamespace(time=dt.time,datetime=dates)),
+                      patch.object(runner,"time",timing), patch.object(runner,"ThreadPoolExecutor",return_value=pool),
+                      patch.object(runner,"context",return_value=(r.universe,r.groups,r.previous,"本地回放",True,{})),
+                      patch.object(runner,"read_excluded_codes",return_value=set()),
+                      patch.object(runner,"formal_floor_risks",return_value=set()),
+                      patch.object(runner,"watch_set",return_value={S}),patch.object(runner,"ScanRing") as ring,
+                      patch.object(runner,"MarketBooks",return_value=books),patch.object(runner,"EastPools",return_value=source)):
+                    ring.return_value.batch.return_value = [S]
+                    ring.return_value.due = {}
+                    run_day(Path(":memory:"),self.db,DAY)
+                frame = report(self.db,STAMP)
+                self.assertEqual(frame["updated"],t)
+                self.assertEqual(frame["metrics"]["broken"],1)
+                self.assertEqual(self.db.execute("SELECT queued_at FROM limit_radar_alert WHERE key=?",
+                                                 (f"{S}:开板:{t}",)).fetchone(),(t,))
+                self.assertEqual(self.db.execute("SELECT count(*) FROM sprite_alert_jobs WHERE stamp=?",(t,)).fetchone(),(1,))
+
+    def test_run_day_samples_heat_once_and_finishes_close_even_on_timeout(self):
+        from market_ladder.limit import runner
+        for timeout in (False, True):
+            with self.subTest(timeout=timeout):
+                instants = iter(at(t) for t in ("14:59:59","15:00:00","15:03:59","15:04:00"))
+                wall = at("14:59:59")
+                def now(tz):
+                    nonlocal wall
+                    wall = next(instants)
+                    return dt.datetime.fromtimestamp(wall,tz)
+
+                sampled_at = []
+                def sample(db, stamp):
+                    db.execute("SELECT 1")  # SQLite enforces the owning thread.
+                    sampled_at.append(wall)
+                    if timeout:
+                        raise requests.Timeout()
+
+                books = Mock(tencent_next={})
+                books.batch.side_effect = lambda symbols,day: [quote(wall)]
+                dates = Mock(wraps=dt.datetime)
+                dates.now.side_effect = now
+                with (patch.object(runner,"dt",SimpleNamespace(time=dt.time,datetime=dates)),
+                      patch.object(runner,"time",Mock(time=lambda:wall,monotonic=lambda:wall)),
+                      patch.object(runner,"context",return_value=({S:"测试"},[],{},"回放",True,{})),
+                      patch.object(runner,"read_excluded_codes",return_value=set()),
+                      patch.object(runner,"EastPools",return_value=Mock(until=at("15:05:00"))),
+                      patch.object(runner,"MarketBooks",return_value=books),
+                      patch.object(runner,"ScanRing") as ring,
+                      patch.object(runner,"sample_close_heat",side_effect=sample) as sampled):
+                    ring.return_value.batch.return_value = [S]
+                    ring.return_value.due = {}
+                    run_day(Path(":memory:"),self.db,DAY)
+                sampled.assert_called_once_with(self.db,STAMP)
+                self.assertEqual(sampled_at,[at("15:00:00")])
+                self.assertEqual(books.batch.call_count,2)
+                frame=report(self.db,STAMP)
+                self.assertEqual((frame["status"],frame["updated"]),("收盘核验",at("15:03:59")))
 
     def test_east_first_seal_without_future_leak_and_close_conflict(self):
         r=radar()
