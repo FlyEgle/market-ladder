@@ -49,7 +49,7 @@ function paintTapeChart() {
   const q = row?.quote;
   $('sprite-detail').disabled = !row;
   $('sprite-chart-title').textContent = row ? row.name + ' ' + row.code : '个股分时';
-  $('sprite-chart-meta').textContent = row ? '昨收 ' + price(row.reference) + (spriteLive(wb.sprite)
+  $('sprite-chart-meta').textContent = row ? '昨收 ' + price(wb.chart?.reference || row.reference) + (spriteLive(wb.sprite)
     ? ' · ' + row.history + '/20 日完整 1 分钟历史' + (row.ready ? ' · '+(row.baselineSource || '1分钟基准') : ' · 同分钟基准待补') : ' · 归档分时') : '';
   $('sprite-last').textContent = q ? price(q.price) + '  ' + tapePercent(q.change) : '';
   $('sprite-last').className = q?.change >= 0 ? 'up' : 'down';
@@ -95,15 +95,20 @@ function paintTapeChart() {
   chart.index.applyOptions({color:palette.index});
   chart.median.applyOptions({color:palette.median});
   const data=wb.chart;
-  if (!row || !data || (!data.minute.length && !data.ticks.length) || !(row.reference>0)) {
+  const legend=$('sprite-baseline-label');
+  if (legend) legend.textContent='折线：20 日同分钟成交额中位数'+
+    (data?.baselineSource ? '（'+data.baselineSource+'）' : '');
+  const reference=data?.reference || row?.reference;
+  if (!row || !data || (!data.minute.length && !data.ticks.length && !data.openMinute) || !(reference>0)) {
     for (const series of [chart.priceSeries,chart.vwap,chart.index,chart.axis,chart.volume,chart.median]) series.setData([]);
+    chart.symbol=null; chart.day=null; chart.range=null; chart.row=null; chart.readouts.clear();
     chart.priceSeries.setMarkers([]);
     if (chart.zero) { chart.priceSeries.removePriceLine(chart.zero); chart.zero=null; }
-    $('sprite-chart-note').textContent = row ? spriteLive(wb.sprite) ? '等待有效分时数据。' : '当前归档暂无分时数据。'
-      : '从观察池选择一只股票。';
+    $('sprite-chart-note').textContent = wb.chartError || (row ? '正在读取分时…' : '从观察池选择一只股票。');
     return;
   }
-  const day=wb.sprite.day, base=row.reference;
+  const day=wb.sprite.day, base=reference;
+  const pricedRow={...row,reference:base};
   const at = slot => tapeStamp(day,slot);
   const points=new Map(data.minute.map(([slot,last,vwap,amount])=>[at(slot),{last,vwap,amount}]));
   for (const [slot,last,vwap] of data.ticks) {
@@ -114,7 +119,7 @@ function paintTapeChart() {
   if (partial) points.set(at(partial.slot),{last:partial.price,vwap:partial.vwap,amount:partial.amount});
   const rows=[...points.entries()].filter(([,value])=>Number.isFinite(value.last)).sort((a,b)=>a[0]-b[0]);
   const index=data.index.map(([slot,change])=>({time:at(slot),value:base*(1+change/100)}));
-  chart.range=tapeRange(row,[...(data.extremes || []),...rows.flatMap(([,e])=>[e.last,e.vwap]),...index.map(e=>e.value)]);chart.row=row;
+  chart.range=tapeRange(pricedRow,[...(data.extremes || []),...rows.flatMap(([,e])=>[e.last,e.vwap]),...index.map(e=>e.value)]);chart.row=pricedRow;
   chart.priceSeries.setData(rows.map(([time,e])=>({time,value:e.last})));
   chart.vwap.setData(rows.filter(([,e])=>Number.isFinite(e.vwap)).map(([time,e])=>({time,value:e.vwap})));
   chart.index.setData(index);
@@ -144,6 +149,7 @@ function paintTapeChart() {
 }
 
 function showTapeReadout(row) {
+  if (wb.chartError) { $('sprite-chart-note').textContent=wb.chartError; return; }
   if (!row) return;
   const baseline = row.median==null && !spriteLive(wb.sprite) ? '' :
     ' · '+(wb.chart?.baselineSource || '同分钟基准')+' '+(row.median==null?'待补':money(row.median));
@@ -177,8 +183,7 @@ if (tapeCanvas) {
   for (const id of ['sprite-stocks','sprite-events','sprite-auction']) $(id).addEventListener('click', event => {
     const stock=event.target.closest('[data-tape-stock]');
     if (!stock) return;
-    wb.symbol=stock.dataset.tapeStock; wb.chart=null;
-    paintTapeLists();paintTapeChart();refreshTapeChart();
+    selectTapeStock(stock.dataset.tapeStock);
   });
   new ResizeObserver(paintTapeChart).observe(tapeCanvas);
 }

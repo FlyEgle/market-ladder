@@ -93,7 +93,7 @@ class FloorTests(unittest.TestCase):
             self.assertEqual(r.floor_rows[S]["amount60"],0)
 
     def test_board_prices_queue_units_and_vwap(self):
-        for symbol,lower,raw_lots,fund in [(S,9,1000,90000),("sz301001",8,1000,80000),("sh688001",8,100000,800)]:
+        for symbol,lower,raw_lots,fund in [(S,9,1000,90000),("sz301001",8,1000,80000),("sh688787",8,100000,80000)]:
             row=dict(name="样例",stamp="20261207100000",previous=10,close=lower,upper=20-lower,low=lower,
                      high=10,lots=raw_lots,amount=900000,ask=lower,askLots=100,bid=0,bidLots=0)
             result=book(symbol,row,DAY,T,"腾讯")

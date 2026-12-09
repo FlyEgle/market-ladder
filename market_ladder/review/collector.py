@@ -15,6 +15,7 @@ from market_ladder.core.locks import database_lock
 
 from market_ladder.feeds.eastmoney import current_annotations, snapshot_annotations
 from market_ladder.feeds.market import (
+    BOOK_LOT_SHARES,
     SHANGHAI,
     api_rows,
     bao_connection,
@@ -86,8 +87,8 @@ def collect(args, db, excluded_codes, *, historical=False):
     repair = day < now.date() and getattr(args, "verify_close", False)
     if not (historical or repair) and day != now.date():
         raise RuntimeError("免费腾讯快照只能刷新当天。历史日期从既有归档查看。")
-    if not (historical or repair) and now.time() < dt.time(15, 15):
-        raise RuntimeError("定榜从北京时间 15:15 开始。")
+    if not (historical or repair) and now.time() < dt.time(15):
+        raise RuntimeError("定榜从北京时间 15:00 收盘后开始。")
 
     def read_bao_data():
         nonlocal bs
@@ -270,8 +271,8 @@ def collect(args, db, excluded_codes, *, historical=False):
             hloc = [price_tick(decimal(final.get(field))) for field in ("high", "low", "open")]
             turn = decimal(final.get("turn")) or row.get("turnover")
             seal_amount = decimal(cached_board.get("fund")) if annotation_matches else None
-            if seal_amount is None and not symbol.startswith("sh688") and row.get("bid") == close and row.get("bidLots") is not None:
-                seal_amount = row["bidLots"] * close * 100
+            if seal_amount is None and row.get("bid") == close and row.get("bidLots") is not None:
+                seal_amount = row["bidLots"] * close * BOOK_LOT_SHARES
             stats.append({
                 "symbol": symbol, "code": symbol[2:], "name": row["name"],
                 "market": market_board(symbol), "industry": industries.get(symbol, ""),
@@ -282,7 +283,7 @@ def collect(args, db, excluded_codes, *, historical=False):
                 "sealAmount": float(seal_amount) if seal_amount is not None else None,
                 "floatCap": float(value) if (value := (row.get("floatCap") or
                            (decimal(cached_board.get("ltsz")) if annotation_matches else None))) is not None else None,
-                "evidence": "腾讯单源初版，17:30 后可复核" if from_snapshot else
+                "evidence": "腾讯单源初版，等待 BaoStock 当日日线复核" if from_snapshot else
                             "东方财富同日涨停池 + BaoStock 日线" if row.get("supplement") else "腾讯收盘快照 + BaoStock 日线",
                 "onePrice": all(value == upper for value in hloc),
                 "firstSeal": seal_value(cached_board.get("fbt")) if annotation_matches else prior_stock.get("firstSeal"),
@@ -340,7 +341,7 @@ def collect(args, db, excluded_codes, *, historical=False):
                     "count": unresolved})
         if fallback_stocks:
             sources = f"{len(fallback_stocks)} 只使用腾讯当日快照，通达信交叉核对 {flags['tdx_verified']} 只"
-            states.append({"label": f"收盘初版：{sources}，17:30 后使用 BaoStock 复核", "count": None})
+            states.append({"label": f"收盘初版：{sources}，BaoStock 当日日线发布后复核", "count": None})
         active_groups = {symbol for symbol in active if not risky_name((raw.get(symbol) or {}).get("name") or basics[symbol]["code_name"])}
         membership = build_groups(industries, concept_frame, active_groups, full_industry=bool(industries))
         if repair and prior.get("membership"):

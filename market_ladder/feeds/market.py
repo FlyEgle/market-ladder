@@ -19,6 +19,8 @@ QQUOTE = "https://qt.gtimg.cn/q="
 QUOTE_PATTERN = re.compile(r'v_((?:sh|sz)\d{6})="([^"]+)";')
 A_SHARE = re.compile(r"(?:sh(?:600|601|603|605|688)|sz(?:000|001|002|003|300|301))\d{3}\Z")
 PENNY = Decimal("0.01")
+# Tencent and TDX report bid/ask queue sizes in lots on all supported boards.
+BOOK_LOT_SHARES = 100
 LOG = logging.getLogger("market")
 MOOTDX_CONFIG_LOCK = Lock()
 
@@ -260,6 +262,17 @@ def download_concepts(client):
 
 
 def connect_tdx(config_dir, preferred=None, *, quotes_only=False):
+    if not quotes_only:
+        # Stock enumeration needs the legacy .stocks(market) client.
+        from market_ladder.feeds.live import stock_engine
+        if stock_engine() == "eltdx":
+            from market_ladder.feeds.eltdx_adapter import connect_concepts
+            try:
+                client, frame = connect_concepts(config_dir, preferred)
+                if client is not None:
+                    return client, frame
+            except Exception as error:
+                LOG.warning("eltdx 概念文件不可用（%s），尝试 legacy", type(error).__name__)
     Quotes, hosts = local_tdx(config_dir)
     addresses = [(host, port) for _, host, port in hosts if port == 7709]
     if preferred is not None:

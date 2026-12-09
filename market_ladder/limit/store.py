@@ -1,6 +1,6 @@
 """Atomic radar checkpoints, event tape and closing reconciliation."""
 import datetime as dt
-import json
+from market_ladder.core.fast_json import dumps_json_str, loads_json
 
 from market_ladder.limit import floor
 from market_ladder.feeds.market import decimal, SHANGHAI
@@ -12,7 +12,7 @@ from market_ladder.review.sectors import rank_groups
 
 
 def encode(obj):
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), allow_nan=False)
+    return dumps_json_str(obj, allow_nan=False)
 
 
 COLUMNS = ("day","symbol","state","first_touch","first_seal","last_seal","open_count","seal_peak",
@@ -22,12 +22,12 @@ COLUMNS = ("day","symbol","state","first_touch","first_seal","last_seal","open_c
 def restore(db, radar):
     for symbol, raw in db.execute("SELECT symbol,payload FROM intraday_limit WHERE day=?", (radar.day,)):
         if symbol in radar.universe:
-            radar.rows[symbol] = json.loads(raw)
+            radar.rows[symbol] = loads_json(raw)
             radar.hot.add(symbol)
 
     for symbol, raw in db.execute("SELECT symbol,payload FROM intraday_floor WHERE day=?", (radar.day,)):
         if symbol in radar.universe:
-            row = json.loads(raw)
+            row = loads_json(raw)
             radar.floor_rows[symbol] = row
             if not row["riskBlocked"]:
                 radar.hot.add(symbol)
@@ -49,7 +49,7 @@ def add_close_groups(frame, session):
 def update_archived_groups(db, session):
     saved = db.execute("SELECT payload FROM limit_radar_day WHERE day=?", (session["date"],)).fetchone()
     if saved:
-        frame = json.loads(saved[0])
+        frame = loads_json(saved[0])
         if add_close_groups(frame, session):
             db.execute("UPDATE limit_radar_day SET payload=? WHERE day=?", (encode(frame),session["date"]))
 
@@ -75,7 +75,7 @@ def record_notices(db, day, frame, alerts):
                 continue
         if key.startswith("sector:"):
             if prior_waves is None:
-                prior_waves = [set(json.loads(raw)) for raw, in db.execute(
+                prior_waves = [set(loads_json(raw)) for raw, in db.execute(
                     "SELECT members FROM limit_radar_alert WHERE day=? AND members IS NOT NULL", (day,))]
                 sectors = {g["name"]:g for g in frame["sectors"]}
             symbols = set(recent_members(sectors[key.removeprefix("sector:")],frame["updated"]))
@@ -118,12 +118,12 @@ def flush(db, radar, frame=None, alerts=()):
 def event_tape(db, day, recent=False):
     order = "DESC" if recent else "ASC"
     sql = f"SELECT payload FROM intraday_limit_event WHERE day=? ORDER BY stamp {order},id {order}"
-    return [json.loads(raw) for raw, in db.execute(sql+(" LIMIT 60" if recent else ""), (day,))]
+    return [loads_json(raw) for raw, in db.execute(sql+(" LIMIT 60" if recent else ""), (day,))]
 
 
 def report(db, day, *, timeline=False):
     row = db.execute("SELECT payload FROM limit_radar_day WHERE day=?", (day,)).fetchone()
-    result = json.loads(row[0]) if row else {"date":day,"ready":False,"stocks":[],"broken":[],"groups":[],
+    result = loads_json(row[0]) if row else {"date":day,"ready":False,"stocks":[],"broken":[],"groups":[],
                                              "metrics":{},"sectors":[],"coverage":{},"issues":[]}
     result.setdefault("floors", [])
     result.setdefault("floorWatch", [])
@@ -152,7 +152,7 @@ def settle_archived_floors(db, session):
         return
     rows, events, changes = [], [], []
     for symbol, raw in db.execute("SELECT symbol,payload FROM intraday_floor WHERE day=?", (day,)):
-        row = json.loads(raw)
+        row = loads_json(raw)
         rows.append(row)
         quote = quotes.get(symbol, {})
         price, lower = decimal(quote.get("close")), decimal(quote.get("lower") or row.get("lower"))
@@ -171,7 +171,7 @@ def settle_archived_floors(db, session):
             (day,symbol,stamp,kind,source,payload) VALUES(?,?,?,?,?,?)""", (
             (day,e["symbol"],e["stamp"],e["kind"],e["source"],encode(e)) for e in events))
         if saved:
-            frame = json.loads(saved[0])
+            frame = loads_json(saved[0])
             frame["floors"], frame["floorWatch"], metrics = floor.snapshot(rows, stamp.timestamp())
             frame["metrics"].update(metrics)
             db.execute("UPDATE limit_radar_day SET payload=? WHERE day=?", (encode(frame),day))

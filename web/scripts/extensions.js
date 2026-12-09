@@ -56,7 +56,10 @@ function logHTML(report, filter) {
 function healthHTML(h) {
   const {radar:r,sprite:s,catalyst:c,feishu:f,storage:d}=h;
   const tiles=[
-    ['涨停雷达',r.source==='通达信'&&!r.cooldown?'ok':r.day?'warn':'none',[r.day,r.status,r.source,r.updated?('更新 '+(typeof r.updated==='number'?new Date(r.updated*1000).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):r.updated)):'',r.cooldown?'东财冷却 '+r.cooldown+' 秒':''].filter(Boolean).join(' · ')],
+    ['涨停雷达',r.source==='通达信'&&!r.cooldown?'ok':r.day?'warn':'none',[
+      r.day,r.status,r.source,r.engine,r.node,r.retryIn?'主源重连 '+r.retryIn+' 秒':'',
+      r.updated?('更新 '+(typeof r.updated==='number'?new Date(r.updated*1000).toLocaleTimeString('zh-CN',{timeZone:'Asia/Shanghai',hour12:false}):r.updated)):'',
+      r.cooldown?'东财冷却 '+r.cooldown+' 秒':''].filter(Boolean).join(' · ')],
     ['短线精灵',s.total&&s.covered===s.total?'ok':'warn',[s.phase,s.priority,'报价覆盖 '+(s.covered??0)+'/'+s.total,s.latency==null?'':'延迟 '+s.latency+' ms'].filter(Boolean).join(' · ')],
     ['盘前催化',c.ifind==='ok'&&c.deepseekConnected?'ok':c.deepseekConnected||c.ifind==='configured'?'warn':'none',
       'iFinD '+({connected:'已连接',ok:'已连接',configured:'已配置待验证',locked:'钥匙串已锁定',missing:'未配置',auth_required:'授权失效',permission_denied:'权限不足',rate_limited:'限流中',unavailable:'暂不可用'}[c.ifind]||c.ifind||'未配置')+' · DeepSeek '+(c.deepseekConnected?'已连接':'未连接')+' · 下次扫描 '+(c.nextScan?.at?.slice(5,16).replace('T',' ')||'未调度')],

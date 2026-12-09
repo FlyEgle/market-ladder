@@ -9,6 +9,7 @@ from contextlib import suppress
 from math import log2
 from statistics import median
 
+from market_ladder.feeds.live import native_history
 from market_ladder.feeds.market import SHANGHAI, api_rows, bao_connection, connect_tdx, day_history, decimal, growth_board, limit_price, market_board, price_tick, risky_name
 from market_ladder.review.lhb import risks
 
@@ -149,18 +150,28 @@ def fill_seals(stocks, ranks, stamp, provider, preferred):
                   if stocks[symbol]["firstSeal"] is None or stocks[symbol]["openTimes"] is None]
     if not incomplete:
         return 0, 0
-    client, _ = connect_tdx(provider, preferred, quotes_only=True)
-    if client is None:
-        return 0, len(incomplete)
-    filled = 0
+    missing = incomplete
+    native = native_history(provider, preferred)
+    if native is not None:
+        missing = _estimate_seals(native, missing, stamp)
+    if missing:
+        client, _ = connect_tdx(provider, preferred, quotes_only=True)
+        if client is not None:
+            missing = _estimate_seals(client, missing, stamp)
+    return len(incomplete) - len(missing), len(missing)
+
+
+def _estimate_seals(client, incomplete, stamp):
+    missing = []
     try:
         for stock in incomplete:
             try:
                 result = minute_seals(client, stock, stamp)
             except Exception as error:
                 LOG.warning("%s 通达信封板分钟暂缺：%s", stock["symbol"], type(error).__name__)
-                continue
+                result = None
             if result is None:
+                missing.append(stock)
                 continue
             first, opens = result
             if stock["firstSeal"] is None:
@@ -168,11 +179,10 @@ def fill_seals(stocks, ranks, stamp, provider, preferred):
             if stock["openTimes"] is None:
                 stock["openTimes"] = opens
             stock["minuteSealEstimate"] = True
-            filled += 1
     finally:
         with suppress(Exception):
             client.close()
-    return filled, len(incomplete) - filled
+    return missing
 
 
 def cluster_candidates(db, session, quotes, unavailable, issues):

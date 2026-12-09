@@ -53,7 +53,7 @@ def prepare(db, args, symbols, *, report=True, stopped=None, on_fallback=None):
     written = 0
     if args.source != "tencent":
         try:
-            client = connect_best(args.db.parent / "provider", preferred_tdx(args.tdx), history=True)
+            client = connect_best(args.db.parent / "provider", preferred_tdx(args.tdx), history=True, stop=stopped)
         except (OSError, RuntimeError, ValueError) as error:
             LOG.warning("通达信分钟历史不可用（%s）", type(error).__name__)
             client = None
@@ -74,6 +74,8 @@ def prepare(db, args, symbols, *, report=True, stopped=None, on_fallback=None):
                     client.close()
         else:
             LOG.warning("通达信未通过分钟数据校验")
+    if stopped and stopped.is_set():
+        return written
     written += archive_tencent(db, symbols, closed_through=last, stopped=stopped)
     if stopped and stopped.is_set():
         return written

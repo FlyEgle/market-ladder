@@ -10,7 +10,7 @@ from market_ladder.catalyst.personal_store import merge_rows
 from market_ladder.catalyst.store import candidates, dump, last_draft, paused_until, state, update_candidate, write_scan
 from market_ladder.feeds.disclosures import (CN_PAGE, RISK_KEYWORDS, Feed, Restricted, SourceError,
                                             auction_quotes, clock, cninfo, pdf_text)
-from market_ladder.feeds.market import decimal, limit_price, risky_name
+from market_ladder.feeds.market import BOOK_LOT_SHARES, decimal, limit_price, risky_name
 from market_ladder.watch.adjustments import read_pool
 
 ROLE = "盘前催化"
@@ -120,8 +120,8 @@ def auction_result(item, quote, day):
     enough = amount >= CASH_MIN and ratio is not None and ratio >= RATIO_MIN
     if price == upper:
         bid, bid_qty, ask, ask_qty = (decimal(quote.get(field)) for field in ("bid", "bidLots", "ask", "askLots"))
-        multiplier = 1 if item["symbol"].startswith("sh688") else 100
-        confirmed = bid == upper and bid_qty and bid_qty * multiplier * upper >= CASH_MIN and ask == 0 and ask_qty == 0
+        confirmed = (bid == upper and bid_qty and bid_qty * BOOK_LOT_SHARES * upper >= CASH_MIN
+                     and ask == 0 and ask_qty == 0)
         status, label = ("sealed", "催化风向标 · 竞价一字封死") if confirmed else ("at-limit", "竞价涨停价 · 封单待核")
     elif gap <= 0 and not enough:
         status, label = "rejected", "市场不认 · 取消关注"

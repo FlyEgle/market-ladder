@@ -8,7 +8,7 @@ import time
 from contextlib import suppress
 
 
-from market_ladder.feeds.market import (connect_tdx, decimal, fetch_quotes, growth_board, limit_price, local_tdx,
+from market_ladder.feeds.market import (SHANGHAI, connect_tdx, decimal, fetch_quotes, growth_board, limit_price, local_tdx,
                                        parse_concepts, price_tick, quote_records)
 from market_ladder.review.universe import quote_gaps
 
@@ -32,6 +32,12 @@ def close_snapshot(directory, universe, day):
     if len(quotes) == len(universe) or (not quote_gaps(universe, quotes, MIN_CLOSE_COVERAGE)
             and time.time() - modified < 600):
         return quotes
+    if day < dt.datetime.now(SHANGHAI).date():
+        # A live endpoint can still serve Friday's close over the weekend. Once it
+        # has rolled over, a full-market request cannot fill a dated archive.
+        sample = fetch_quotes(["sh600000"]).get("sh600000")
+        if not valid_close_quote(sample, stamp):
+            return quotes
     quotes.update({symbol: row for symbol, row in fetch_quotes(universe - quotes.keys()).items()
                    if symbol in universe and valid_close_quote(row, stamp)})
     if quotes:

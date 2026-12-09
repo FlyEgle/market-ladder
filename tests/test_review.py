@@ -32,12 +32,13 @@ class Clock(dt.datetime):
 
 
 class CloseTests(unittest.TestCase):
-    def collect(self, count, *, source="tdx", official=False, candidate_count=20):
+    def collect(self, count, *, source="tdx", official=False, candidate_count=20, extra_quotes=None, annotations=None):
         with TemporaryDirectory() as directory, ExitStack() as mocks:
             path = Path(directory) / "market.sqlite3"
             provider = path.parent / "provider"
             provider.mkdir()
             symbols = [f"sh{600000+index}" for index in range(candidate_count)]
+            symbols.extend(extra_quotes or {})
             (provider / f"bao-master-{DAY}.json").write_text(json.dumps([
                 {"code":f"sh.{symbol[2:]}", "status":"1", "type":"1", "ipoDate":"2000-01-01",
                  "outDate":"", "code_name":symbol} for symbol in symbols]))
@@ -47,8 +48,10 @@ class CloseTests(unittest.TestCase):
             quote = {"stamp":"20261202150100", "lots":D(5), "close":D(11), "high":D(11), "open":D(10),
                      "low":D(10), "previous":D(10), "upper":D(11), "amount":D(10000)}
             quotes = {symbol:dict(quote,name=symbol) for symbol in symbols}
+            for symbol, fields in (extra_quotes or {}).items():
+                quotes[symbol].update(fields)
             conflicts = set(symbols[:count])
-            compare = {symbol:(D("10.99") if symbol in conflicts and source=="tdx" else D(11),D(10)) for symbol in symbols}
+            compare = {s:(D("10.99") if s in conflicts and source=="tdx" else q["close"],q["previous"]) for s,q in quotes.items()}
             close_result, concept_result = Mock(), Mock()
             close_result.result.return_value = compare
             concept_result.result.return_value = (None, "样本概念")
@@ -63,7 +66,7 @@ class CloseTests(unittest.TestCase):
 
             for attr, value in {
                 "api_rows": lambda rows: rows, "bao_connection": lambda: fake_bao, "close_snapshot":lambda *_: quotes,
-                "full_industries": lambda *_: {}, "current_annotations":lambda *_:{}, "prior_concepts":lambda *_:(None,None),
+                "full_industries": lambda *_: {}, "current_annotations":lambda *_:annotations or {}, "prior_concepts":lambda *_:(None,None),
                 "day_history": daily, "enrich_review":lambda _, result,*rest: result,
                 "verified_master": lambda _,root,day,*rest,**options:
                     (master.metadata(json.loads((root/f"bao-master-{day}.json").read_text())),None),
@@ -76,6 +79,16 @@ class CloseTests(unittest.TestCase):
             with closing(open_database(path)) as db:
                 result = dashboard.collect(args, db, set())
             return result, close_result
+
+    def test_star_closing_bid_lots_fallback_and_reported_fund_precedence(self):
+        price = D("111.52")
+        quote = dict(previous=D("92.93"), close=price, high=price, upper=price, bid=price, bidLots=D(7535))
+        for reference, bid, expected in (({}, price, 84_030_320), ({"p":111520, "fund":4_026_318}, price, 4_026_318),
+                                         ({"p":111520, "fund":0}, price, 0), ({}, price-D(".01"), None)):
+            with self.subTest(reference=reference, bid=bid):
+                result, _ = self.collect(0, candidate_count=0, extra_quotes={"sh688787":{**quote, "bid":bid}},
+                                         annotations={"688787":reference})
+                self.assertEqual(result["stocks"][0]["sealAmount"], expected)
 
     def test_one_disagreement_downgrades_stock_not_initial_market(self):
         for source in ("tdx","bao"):

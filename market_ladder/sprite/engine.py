@@ -1,6 +1,7 @@
 """Trading-session windows and deterministic tape signals."""
 
 from collections import defaultdict, deque
+from dataclasses import replace
 from datetime import datetime
 from statistics import median
 
@@ -142,6 +143,7 @@ class Tape:
         self.stocks = {row["symbol"]: row for row in stocks}
         self.references = references
         self.ticks = defaultdict(deque)
+        self.clamped_raw = {}  # Raw counters only while a feed is catching up to a handover.
         self.builder = {}
         self.minutes = defaultdict(lambda: deque(maxlen=5))
         self.cooldowns = dict(cooldowns)
@@ -188,16 +190,20 @@ class Tape:
             return None, []
         previous_point = prev
         if prev:
-            discontinuous = (segment(prev.timestamp) != phase or point.timestamp - prev.timestamp > MAX_GAP
-                             or point.amount < prev.amount or point.shares < prev.shares)
-            uncertain_switch = (point.source != prev.source and
-                                (point.amount, point.shares, point.price) != (prev.amount, prev.shares, prev.price))
-            if discontinuous or uncertain_switch:
+            raw_amount, raw_shares = self.clamped_raw.pop(point.symbol, (prev.amount, prev.shares))
+            if point.source != prev.source:
+                # Different wire precision for cash and whole-lot rounding for shares.
+                raw_amount = prev.amount - max(200.0, prev.amount * 1e-5)
+                raw_shares = prev.shares - 100
+            if (segment(prev.timestamp) != phase or point.timestamp - prev.timestamp > MAX_GAP
+                    or point.amount < raw_amount or point.shares < raw_shares):
                 ticks.clear()
                 self.builder.pop(point.symbol, None)
-                if discontinuous:
-                    self.minutes[point.symbol].clear()
+                self.minutes[point.symbol].clear()
                 prev = None
+            elif point.amount < prev.amount or point.shares < prev.shares:
+                self.clamped_raw[point.symbol] = (point.amount, point.shares)
+                point = replace(point, amount=max(prev.amount, point.amount), shares=max(prev.shares, point.shares))
         ticks.append(point)
         cutoff = point.timestamp - 60
         while len(ticks) > 1 and ticks[1].timestamp <= cutoff:
@@ -296,6 +302,9 @@ class Tape:
 
     def rolling(self, point):
         point = point.at_observation()
+        ticks = self.ticks.get(point.symbol)
+        if ticks and ticks[-1].timestamp == point.timestamp:
+            point = ticks[-1]
         anchor = self.anchor(point, 60)
         if not anchor:
             return None, None

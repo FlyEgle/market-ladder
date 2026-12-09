@@ -50,7 +50,8 @@ class ObservationTests(unittest.TestCase):
         self.addCleanup(feed.close)
         cash = at(10, 1)
         with patch.object(sprite_feeds.time, "time", return_value=cash), \
-                patch.object(feed, "tencent", return_value={SYMBOL:point(at(10,0))}):
+                patch.object(feed, "tencent", return_value={SYMBOL:point(at(10,0))}), \
+                patch.object(feed, "tencent_index", return_value=None):
             quotes = feed.poll()
         self.assertEqual(len(quotes),1)
         self.assertEqual((quotes[0].symbol,quotes[0].sample_time),(SYMBOL,cash))
@@ -126,6 +127,41 @@ class ObservationTests(unittest.TestCase):
         self.assertEqual(response.sample_time,end)
         bar,_=t.ingest(response)
         self.assertEqual((bar.slot,bar.amount),(690,0))
+
+    def test_star_handover_keeps_cash_shares_and_minute_windows_monotone(self):
+        symbol = "sh688787"
+        start = at(10, 0)
+        original = replace(point(start, 1_000_000_000), symbol=symbol, shares=9_999_999)
+        for cash_delta, share_delta in ((-1, 0), (-118, -99), (-10_000, 0), (0, -100), (300, -99), (500, 200)):
+            with self.subTest(cash=cash_delta, shares=share_delta):
+                t = Tape([{"symbol": symbol}], {})
+                for elapsed in range(0, 118, 3):
+                    t.ingest(replace(original, timestamp=start + elapsed))
+                raw = replace(original, source="通达信", timestamp=start+120, price=10.01,
+                              amount=original.amount+cash_delta, shares=original.shares+share_delta)
+                bar, _ = t.ingest(raw)
+                self.assertEqual((bar.amount, bar.shares), (max(0, cash_delta), max(0, share_delta)))
+                self.assertEqual(len(t.minutes[symbol]), 2)
+                self.assertEqual(t.rolling(raw)[0], max(0, cash_delta))
+                t.ingest(replace(raw, timestamp=start+123))
+                self.assertIsNotNone(t.anchor(t.ticks[symbol][-1], 60))
+                t.ingest(replace(raw, timestamp=start+126, amount=raw.amount-1))
+                self.assertEqual((len(t.ticks[symbol]), len(t.minutes[symbol])), (1, 0))
+
+    def test_counter_tolerance_is_only_for_same_segment_timely_cross_source_frames(self):
+        for start, end, source, delta, shares in (
+                (at(10,0), at(10,1,3), "通达信", -50_000, 0),
+                (at(10,0), at(10,1,3), "通达信", 0, -101),
+                (at(10,0), at(10,1,3), "腾讯", -1, 0),
+                (at(10,0), at(10,1,3), "腾讯", 0, -1),
+                (at(10,0), at(10,1)+MAX_GAP+1, "通达信", -118, -1),
+                (at(11,29), at(13,0), "通达信", -1, -1)):
+            with self.subTest(source=source, delta=delta, shares=shares, end=end):
+                t = tape()
+                for elapsed in range(0, 61, 3):
+                    t.ingest(point(start+elapsed, 1_000_000_000))
+                t.ingest(replace(point(end, 1_000_000_000+delta, source=source), shares=100_000_000+shares))
+                self.assertEqual((len(t.ticks[SYMBOL]), len(t.minutes[SYMBOL])), (1, 0))
 
 
 class WindowTests(unittest.TestCase):

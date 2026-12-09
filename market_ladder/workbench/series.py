@@ -7,7 +7,7 @@ from collections import OrderedDict
 
 import requests
 
-from market_ladder.core.time_utils import bar_segment, minute_end, minute_slot, segment
+from market_ladder.core.time_utils import SHANGHAI, bar_segment, minute_end, minute_slot, segment
 from market_ladder.feeds.history import intraday
 from market_ladder.sprite.engine import MAX_GAP
 from market_ladder.sprite.resonance import INDEX
@@ -15,13 +15,13 @@ from market_ladder.sprite.store import dates_before, history, recent_events, sym
 
 
 class ChartCache:
-    def __init__(self, limit=60, ttl=300):
+    def __init__(self, limit=60, ttl=300, *, live_ttl=None):
         self.entries = OrderedDict()
-        self.limit, self.ttl = limit, ttl
+        self.limit, self.ttl, self.live_ttl = limit, ttl, live_ttl
 
-    def fetch(self, key, now, submit):
-        for old, (created, future) in list(self.entries.items()):
-            if future.done() and (old[1] != key[1] or now - created >= self.ttl
+    def fetch(self, key, now, submit, *, wall=None):
+        for old, (expires, future) in list(self.entries.items()):
+            if future.done() and ((self.live_ttl is None and old[1] != key[1]) or now >= expires
                                   or future.cancelled() or future.exception() or not future.result()):
                 del self.entries[old]
         if key not in self.entries:
@@ -30,7 +30,12 @@ class ChartCache:
                 if removable is None:
                     return None
                 del self.entries[removable]
-            self.entries[key] = now, submit(*key)
+            ttl = self.ttl
+            if self.live_ttl is not None:
+                wall = wall or dt.datetime.now(SHANGHAI)
+                if key[1] == wall.date().isoformat() and wall.time() < dt.time(15, 5):
+                    ttl = self.live_ttl
+            self.entries[key] = now + ttl, submit(*key)
         self.entries.move_to_end(key)
         return self.entries[key][1]
 
@@ -61,29 +66,57 @@ def open_minute(ticks, now):
             "amount":last[2]-start[2]}
 
 
-def series(db, day, symbol, archived, index_archive=(), *, now=None, live_minute=None):
+def minute_layers(db, day, symbol, archived, now, live_minute=None):
+    """Join right-labelled minute observations without distributing a gap across bars."""
+    clock = dt.datetime.fromtimestamp(now, SHANGHAI)
+    current_day = day == clock.date().isoformat()
+    limit = min(900, minute_slot(now)) if current_day else 900
     points = {}
     for stamp, price, vwap, amount in archived:
         slot = int(stamp[:2]) * 60 + int(stamp[2:])
-        points[slot] = [price, vwap, amount]
+        if slot <= limit:
+            points[slot] = [price, vwap, amount]
     bars = history(db, symbol, 1, day, day).get(day, {})
+    bars = {slot: bar for slot, bar in bars.items() if slot <= limit}
     for slot, bar in bars.items():
-        current = points.get(slot, [bar.close, None, None])
-        points[slot] = [current[0], current[1], bar.amount]
-    live = {}
-    ticks = db.execute("""SELECT stamp,price,amount,shares,source
-        FROM sprite_ticks WHERE day=? AND symbol=? ORDER BY stamp,source""", (day, symbol)).fetchall()
-    for stamp, price, amount, shares, _ in ticks:
+        points.setdefault(slot, [bar.close, None, None])[2] = bar.amount
+
+    ticks = db.execute("""SELECT stamp,price,amount,shares,source FROM sprite_ticks
+        WHERE day=? AND symbol=? AND stamp<=? ORDER BY stamp,source""", (day, symbol, now)).fetchall()
+    live, ends, unreliable = {}, {}, set()
+    previous = None
+    for tick in ticks:
+        stamp, price, amount, shares, source = tick
         slot = minute_slot(stamp)
+        if not bar_segment(slot) or not segment(stamp):
+            continue
+        if previous and (amount < previous[2] or shares < previous[3] or source != previous[4]):
+            unreliable.add(slot)
+        previous = ends[slot] = tick
         live[slot] = [slot, price, amount / shares if shares > 0 else None]
-    now = time.time() if now is None else now
-    if (live_minute and minute_slot(now) == live_minute["slot"]
+    for slot, (_, price, vwap) in live.items():
+        row = points.setdefault(slot, [price, vwap, None])
+        if row[1] is None:
+            row[1] = vwap
+        prior = ends.get(slot - 1)
+        if (row[2] is None and prior and slot not in unreliable
+                and bar_segment(slot - 1) == bar_segment(slot)):
+            row[2] = ends[slot][2] - prior[2]
+
+    if (current_day and live_minute and minute_slot(now) == live_minute["slot"]
             and -2 <= now - live_minute["stamp"] <= MAX_GAP):
         partial = {key: value for key, value in live_minute.items() if key != "stamp"}
     else:
-        partial = open_minute(ticks, now)
+        partial = open_minute(ticks, now) if current_day else None
     if partial and partial["slot"] in bars:
         partial = None
+    extremes = [min(b.low for b in bars.values()), max(b.high for b in bars.values())] if bars else []
+    return points, live, partial, extremes
+
+
+def series(db, day, symbol, archived, index_archive=(), *, now=None, live_minute=None):
+    now = time.time() if now is None else now
+    points, live, partial, extremes = minute_layers(db, day, symbol, archived, now, live_minute)
     dates = dates_before(db, day)[-20:]
     (median_amount, _), coverage = symbol_reference(db, symbol, dates)
     index_ticks = {}
@@ -103,7 +136,7 @@ def series(db, day, symbol, archived, index_archive=(), *, now=None, live_minute
     if not index_ref and index:
         index_ref = index[min(index)]
     return {"minute": [[slot, *parts] for slot, parts in sorted(points.items())],
-            "extremes": [min(b.low for b in bars.values()), max(b.high for b in bars.values())] if bars else [],
+            "extremes": extremes,
             "ticks": list(live.values()), "openMinute": partial, "median": sorted(median_amount.items()),
             "baselineSource": coverage["source"],
             "index": [[slot,(price/index_ref-1)*100] for slot,price in sorted(index.items())] if index_ref else [],
@@ -112,24 +145,20 @@ def series(db, day, symbol, archived, index_archive=(), *, now=None, live_minute
 
 def request_chart(symbol, day):
     try:
-        return intraday(symbol, dt.date.fromisoformat(day))
+        return intraday(symbol, dt.date.fromisoformat(day), include_quote=True)
     except (ValueError, KeyError, TypeError, AttributeError, requests.RequestException):
-        return []
+        return {}
 
-def chart_archives(cache, gate, executor, symbol, day):
-    entries = []
+
+def chart_requests(cache, gate, executor, symbols, day, wall=None):
     with gate:
-        for code in (symbol, INDEX):
-            key = (code, day)
-            entries.append(cache.fetch(key, time.monotonic(), lambda *args: executor.submit(request_chart, *args)))
-    deadline = time.monotonic() + 2.5
-    result = []
-    for future in entries:
-        if future is None:
-            result.append([])
-            continue
-        try:
-            result.append(future.result(timeout=max(0, deadline - time.monotonic())))
-        except (TimeoutError, ValueError, TypeError, OSError):
-            result.append([])
-    return result
+        return [cache.fetch((code, day), time.monotonic(),
+                            lambda *args: executor.submit(request_chart, *args), wall=wall)
+                for code in symbols]
+
+
+def chart_result(future, deadline):
+    try:
+        return future.result(timeout=max(0, deadline - time.monotonic())) if future else {}
+    except (TimeoutError, ValueError, TypeError, OSError):
+        return {}

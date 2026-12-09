@@ -695,6 +695,15 @@ class ArchiveTests(unittest.TestCase):
         row = dict(quote_records(('v_sh600000="'+'~'.join(fields)+'";').encode()))[SYMBOL]
         self.assertEqual((row["ask"],row["askLots"]),(D("10.41"),D(720)))
 
+    def test_star_auction_seal_counts_hundred_shares_per_bid_lot(self):
+        item = stock("sh688787")
+        locked = quote(previous=D(100), close=D(120), open=D(120), upper=D(120),
+                       bid=D(120), ask=D(0), askLots=D(0))
+        for lots, expected in ((1250, "sealed"), (1249, "at-limit")):
+            with self.subTest(lots=lots):
+                result = session.auction_result(item, {**locked, "bidLots": D(lots)}, DAY)
+                self.assertEqual(result["status"], expected)
+
     def test_rate_limit_cooldown_survives_restart_and_stops_auction_retries(self):
         self.prepare([stock()])
         session.lock_pool(self.db,DAY,at(9,20),set())

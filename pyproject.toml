@@ -22,3 +22,6 @@ include = ["market_ladder*"]
 "share/market-ladder/web/scripts" = ["web/scripts/*.js"]
 "share/market-ladder/web/styles" = ["web/styles/*.css"]
 "share/market-ladder/web/vendor" = ["web/vendor/*"]
+
+[project.optional-dependencies]
+speed = ["orjson>=3.10,<4"]

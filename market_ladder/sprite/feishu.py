@@ -96,7 +96,7 @@ def cards(session, pool, delivered):
     else:
         sections.append("**次日观察池**  待生成")
     if provisional:
-        sections.insert(0, "收盘初版以当日有效快照为准，17:30 后用 BaoStock 复核。")
+        sections.insert(0, "收盘初版以当日有效快照为准，BaoStock 当日日线发布后复核。")
     yield [key], card(f"{day} 盘后复盘" + (" · 初版" if provisional else ""), sections)
 
 def signed(payload, secret):

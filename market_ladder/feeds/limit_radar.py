@@ -1,18 +1,22 @@
 """Dated Eastmoney pools and isolated, paced level-one radar snapshots."""
 import datetime as dt
+import logging
 import time
 from collections import deque
 from contextlib import suppress
+from threading import Event
 
 import requests
 
+from market_ladder.feeds import eltdx_adapter
 from market_ladder.feeds.eastmoney import pool_annotations
 from market_ladder.feeds.live import QuotesFeed, connect_best, tdx_time, traded_shares
-from market_ladder.feeds.market import SHANGHAI, decimal, limit_price, market_board, number, lower_price, risky_name
+from market_ladder.feeds.market import BOOK_LOT_SHARES, SHANGHAI, decimal, limit_price, market_board, number, lower_price, risky_name
 
 POOLS = {"sealed":"getTopicZTPool", "broken":"getTopicZBPool",
          "down":"getTopicDTPool", "yesterday":"getYesterdayZTPool"}
 BATCH = 80
+LOG = logging.getLogger("limit-radar")
 
 
 def clock_stamp(day, raw):
@@ -103,9 +107,9 @@ def book(symbol, row, day, now, source):
     return {"symbol":symbol,"source":source,"stamp":at,"open":number(row.get("open")),"close":float(close),"upper":float(upper),
             "previous":float(ref),"high":float(high or close),"change":float((close/ref-1)*100),
             "lower":float(lower) if lower is not None else None,"ask":float(ask) if ask is not None else None,"down_book":down_book,
-            "sell_fund":float(lower * ask_size * (1 if symbol.startswith("sh688") else 100)) if down_book else (0 if down_book is False else None),
+            "sell_fund":float(lower * ask_size * BOOK_LOT_SHARES) if down_book else (0 if down_book is False else None),
             "vwap":amount/shares if shares else None,"amount":amount,"down":close==lower,"book":sealed_book,
-            "fund":float(upper*size*(1 if symbol.startswith("sh688") else 100)) if sealed_book else None,
+            "fund":float(upper * size * BOOK_LOT_SHARES) if sealed_book else None,
             "floatCap":number(row.get("floatCap")),"turnover":number(row.get("turnover"))}
 
 
@@ -114,7 +118,9 @@ class MarketBooks:
     def __init__(self, directory, verify_names=False):
         self.feed = QuotesFeed([])
         self.directory = directory
-        self.reconnect = 0
+        self.reconnect = float("inf") if self.feed.engine == "off" else 0
+        self.retry_delay = 120
+        self.stop = Event()
         self.errors = 0
         self.verify_names = verify_names
         self.checked = set()
@@ -123,64 +129,119 @@ class MarketBooks:
         self.tencent_request = 0
 
     def connect(self):
-        if self.feed.tdx is None and time.monotonic() >= self.reconnect:
-            self.reconnect = time.monotonic()+180
-            with suppress(OSError, RuntimeError, ValueError):
-                self.feed.tdx = connect_best(self.directory,None)
+        if self.feed.engine == "off" or self.feed.tdx is not None or self.stop.is_set() or time.monotonic() < self.reconnect:
+            return
+        try:
+            if self.feed.engine == "eltdx":
+                client = eltdx_adapter.connect(self.directory, pool_size=2, stop=self.stop)
+            else:
+                client = connect_best(self.directory, None)
+        except Exception as error:
+            LOG.warning("雷达主源探活失败：%s", type(error).__name__)
+            client = None
+        if client is None:
+            self.defer_reconnect()
+        else:
+            self.errors = 0
+            self.feed.tdx = client
+
+    def defer_reconnect(self):
+        self.reconnect = time.monotonic() + self.retry_delay
+        self.retry_delay = min(600, self.retry_delay * 2)
+
+    def status(self):
+        connected = self.feed.tdx is not None
+        enabled = self.feed.engine != "off"
+        return {"configured": self.feed.engine, "active": self.feed.engine if connected else "tencent",
+                "node": self.feed.engine_status()["node"], "fallback": enabled and not connected,
+                "failures": self.errors, "retryIn": max(0, round(self.reconnect - time.monotonic()))
+                if enabled and not connected else 0}
+
+    def tencent_books(self, symbols, day):
+        now = time.monotonic()
+        due = [s for s in symbols if self.tencent_next.get(s, 0) <= now]
+        if not due or now < self.feed.suspend_until:
+            return []
+        time.sleep(max(0, self.tencent_request - now))
+        now = time.monotonic()
+        self.tencent_request = now + .5
+        self.tencent_next.update((s, now + 15) for s in due)
+        rows = self.feed.raw_tencent(due)
+        received = time.time()
+        result = []
+        for symbol in due:
+            row = rows.get(symbol)
+            if not row:
+                continue
+            if self.verify_names:
+                name = row.get("name")
+                if not name:
+                    continue
+                self.checked.add(symbol)
+                if risky_name(name):
+                    self.eligible.discard(symbol)
+                    continue
+                self.eligible.add(symbol)
+            if q := book(symbol, row, day, received, "腾讯"):
+                result.append(q)
+        return result
+
+    def primary_books(self, client, symbols, day):
+        if self.feed.engine == "eltdx":
+            records = client.snapshots(symbols, day)
+        else:
+            records = client.quotes([s[2:] for s in symbols]).to_dict("records")
+        now = time.time()
+        rows = {}
+        for item in records:
+            symbol = ("sh" if item["market"] == 1 else "sz") + item["code"]
+            ref = decimal(item.get("last_close"))
+            if symbol not in symbols or ref is None or ref <= 0:
+                continue
+            try:
+                clock = tdx_time(item.get("servertime"))
+            except ValueError:
+                continue
+            row = {"stamp": day.strftime("%Y%m%d") + clock.strftime("%H%M%S"), "previous": ref,
+                   "upper": limit_price(ref, symbol), "close": item.get("price"), "high": item.get("high"),
+                   "open": item.get("open"), "amount": item.get("amount"), "bid": item.get("bid1"),
+                   "ask": item.get("ask1"), "bidLots": item.get("bid_vol1"), "askLots": item.get("ask_vol1"),
+                   "low": item.get("low"), "lots": item.get("vol")}
+            if q := book(symbol, row, day, now, "通达信"):
+                rows[symbol] = q
+        return rows
 
     def batch(self, symbols, day):
-        unverified = [s for s in symbols if s not in self.checked] if self.verify_names else []
-        if self.feed.tdx is None or unverified:
-            now=time.monotonic()
-            symbols=[s for s in (symbols if self.feed.tdx is None else unverified) if self.tencent_next.get(s,0)<=now]
-            if not symbols:
-                return []
-            if now<self.feed.suspend_until:
-                return []
-            # Reserve upstream capacity for the independent observation-pool feed.
-            time.sleep(max(0,self.tencent_request-now))
-            self.tencent_request = time.monotonic()+.5
-            now=time.monotonic()
-            self.tencent_next.update((s,now+15) for s in symbols)
-            rows = self.feed.raw_tencent(symbols)
-            self.checked.update(rows)
-            self.eligible.update(s for s,r in rows.items() if not risky_name(r.get("name")) and r.get("name"))
-            source = "腾讯"
-        else:
-            if self.verify_names:
-                symbols=[s for s in symbols if s in self.eligible]
-                if not symbols:
-                    return []
-            rows = {}
-            try:
-                table = self.feed.tdx.quotes([s[2:] for s in symbols])
-                for item in table.to_dict("records"):
-                    symbol = ("sh" if item["market"]==1 else "sz")+item["code"]
-                    ref = decimal(item.get("last_close"))
-                    try:
-                        clock=tdx_time(item.get("servertime"))
-                    except ValueError:
-                        continue
-                    if ref and ref>0:
-                        rows[symbol] = {"stamp":day.strftime("%Y%m%d")+clock.strftime("%H%M%S"),
-                            "previous":ref,"upper":limit_price(ref,symbol),"close":item.get("price"),
-                            "high":item.get("high"),"open":item.get("open"),"amount":item.get("amount"),"bid":item.get("bid1"),
-                            "ask":item.get("ask1"),"bidLots":item.get("bid_vol1"),"askLots":item.get("ask_vol1"),
-                            "low":item.get("low"),"lots":item.get("vol")}
-                if not rows:
-                    raise ValueError("空盘口")
-                self.errors = 0
-            except (RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError):
-                self.errors += 1
-                if self.errors >= 2:
-                    with suppress(Exception):
-                        self.feed.tdx.close()
-                    self.feed.tdx = None
-                    self.reconnect = time.monotonic()+120
-                return []
-            source = "通达信"
-        now = time.time()
-        return [q for symbol,row in rows.items() if symbol in symbols and (q:=book(symbol,row,day,now,source))]
+        ordered = list(dict.fromkeys(s for s in symbols if s not in self.feed.discarded))
+        books = []
+        for start in range(0, len(ordered), BATCH):
+            batch = ordered[start:start + BATCH]
+            client = self.feed.tdx
+            if client is None:
+                books.extend(self.tencent_books(batch, day))
+                continue
+            primary = [s for s in batch if s in self.eligible] if self.verify_names else batch
+            backup = [s for s in batch if s not in self.checked] if self.verify_names else []
+            if primary:
+                try:
+                    rows = self.primary_books(client, primary, day)
+                except Exception as error:
+                    LOG.debug("雷达主源取数失败：%s", type(error).__name__)
+                    rows = {}
+                books.extend(rows.values())
+                if len(rows) * 2 >= len(primary):
+                    self.errors = 0
+                    self.retry_delay = 120
+                else:
+                    backup.extend(s for s in primary if s not in rows)
+                    self.errors += 1
+                    if self.errors >= 2:
+                        self.feed.tdx = None
+                        self.defer_reconnect()
+                        with suppress(Exception):
+                            client.close()
+            books.extend(self.tencent_books(backup, day))
+        return books
 
 
 class ScanRing:

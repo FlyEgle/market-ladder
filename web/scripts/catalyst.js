@@ -462,5 +462,5 @@ function openCatalystStock(row, day) {
     snapshotDay:archive?.date,
     groups:saved.groups || [],medianAmount20:row.typical,close:saved.close ?? auction.price ?? row.quote?.close,
     change:saved.change ?? auction.gap};
-  openStockDetail(stock,archive?.details?.[row.symbol] || {},day,'notices','day','catalyst');
+  openStockDetail(stock,{...archive?.details?.[row.symbol],intradayDay:archive?.date},day,'notices','day','catalyst');
 }

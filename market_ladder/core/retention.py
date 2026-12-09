@@ -13,6 +13,7 @@ from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from market_ladder.core.db import open_database
+from market_ladder.core.fast_json import loads_json
 from market_ladder.core.locks import database_lock
 from market_ladder.core.time_utils import SHANGHAI
 from market_ladder.paths import DATABASE, ROOT
@@ -61,12 +62,12 @@ def compact(db, day, raw):
 
 
 def decode_archive(db, raw):
-    archive = json.loads(raw)
+    archive = loads_json(raw)
     if archive.pop("quotesCompacted", False):
         day = archive["date"]
         daily = closes(db, day)
         packed, = db.execute("SELECT payload FROM archive_quote_extras WHERE day=?", (day,)).fetchone()
-        for field, patches in json.loads(zlib.decompress(packed)).items():
+        for field, patches in loads_json(zlib.decompress(packed)).items():
             archive[field] = {
                 symbol: extra if missing is None else
                 {**{k: v for k, v in daily[symbol].items() if k not in missing}, **extra}

@@ -10,6 +10,11 @@ CARD_ATTEMPT_SCHEMA = """CREATE TABLE IF NOT EXISTS feishu_card_attempt(
 
 _SCHEMA = CARD_ATTEMPT_SCHEMA + ";\n" + """
         CREATE TABLE IF NOT EXISTS session (day TEXT PRIMARY KEY, payload TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS session_archive_state ON session(day,
+            json_extract(payload,'$.captured'), json_extract(payload,'$.publishComplete'),
+            json_extract(payload,'$.provisional'), instr(json_extract(payload,'$.issues'),'龙虎榜仍在分批披露'));
+        CREATE INDEX IF NOT EXISTS session_repair_inputs ON session(day,
+            json_extract(payload,'$.publishComplete'), json_extract(payload,'$.provisional'), json_extract(payload,'$.issues'));
         CREATE TABLE IF NOT EXISTS maintenance_run(day TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS archive_quote_extras(day TEXT PRIMARY KEY, payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS market_daily_quotes(

@@ -129,6 +129,7 @@ def replace_subscriptions(stocks, latest, pool, feed, tape, sector_tape, worker)
         latest.pop(symbol, None)
         tape.builder.pop(symbol, None)
         tape.ticks.pop(symbol, None)
+        tape.clamped_raw.pop(symbol, None)
         tape.minutes.pop(symbol, None)
         tape.holding_peaks.pop(symbol, None)
         tape.holding_above.discard(symbol)
@@ -186,7 +187,7 @@ def run(db, args, pool, *, view):
         elif now.timestamp()-event["time"] <= 180:
             sector_tape.ingest(event)
     index_tape = IndexTape()
-    feed = QuotesFeed(pool["stocks"])
+    feed = QuotesFeed(pool["stocks"], source=args.source)
     auction = read_auction(db, day)
     auction_samples = {}
     prepared = Queue()
@@ -222,7 +223,8 @@ def run(db, args, pool, *, view):
     def probe_primary(current=None):
         client = None
         try:
-            client = restore_primary(args.db.parent / "provider", preferred_tdx(args.tdx), current)
+            client = restore_primary(args.db.parent / "provider", preferred_tdx(args.tdx), current,
+                                     engine=feed.engine, stop=stop_setup)
         except (OSError, RuntimeError, ValueError) as error:
             LOG.warning("通达信测速失败：%s", type(error).__name__)
         finally:
@@ -232,7 +234,7 @@ def run(db, args, pool, *, view):
             else:
                 prepared.put(client)
 
-    LOG.info("%s 观察池 %s 只；%s；%s", day, len(stocks), "通达信优先" if args.source!="tencent" else "腾讯",
+    LOG.info("%s 观察池 %s 只；%s；%s", day, len(stocks), feed.engine if feed.engine != "off" else "腾讯",
              "发送飞书" if channel()[0] else "仅生成飞书预览")
     latest = {}
     max_wait = time.monotonic() + args.seconds if args.seconds else float("inf")
@@ -266,6 +268,9 @@ def run(db, args, pool, *, view):
                 ref, coverage = {**ref, **new_ref}, {**coverage, **new_coverage}
                 tape.references = ref
             now = dt.datetime.now(SHANGHAI)
+            if now.date() != args.day:
+                # After overnight sleep, let the supervisor load the new day's pool.
+                return False
             wall = now.time()
             if wall >= dt.time(15, 5):
                 if not args.seconds:
@@ -281,19 +286,20 @@ def run(db, args, pool, *, view):
                     feed.tdx = client
                     feed.tdx_errors = 0
                     probe_delay = 30
-                next_probe = started + probe_delay
-                probe_delay = min(300, probe_delay * 2)
+                else:
+                    next_probe = started + probe_delay
+                    probe_delay = min(300, probe_delay * 2)
             before_open = dt.time(9, 20) <= wall < dt.time(9, 30)
             before_afternoon = dt.time(12, 58) <= wall < dt.time(13)
-            if before_afternoon and not afternoon_probe and probe is None and args.source != "tencent":
+            if before_afternoon and not afternoon_probe and probe is None and feed.engine != "off":
                 afternoon_probe = True
                 current, feed.tdx = feed.tdx, None
                 probe = Thread(target=probe_primary, args=(current,), daemon=True, name="午盘通达信探活")
                 probe.start()
             can_warm = wall < dt.time(9, 23) or wall >= dt.time(9, 30)
-            if (args.source != "tencent" and feed.tdx is None and probe is None and started >= next_probe
+            if (feed.engine != "off" and feed.tdx is None and probe is None and started >= next_probe
                     and (before_open or before_afternoon or segment(now.timestamp()))
-                    and (before_afternoon or history_task is None or not history_task.is_alive())):
+                    and (feed.engine == "eltdx" or before_afternoon or history_task is None or not history_task.is_alive())):
                 probe = Thread(target=probe_primary, daemon=True, name="通达信测速")
                 probe.start()
             if pending_history and can_warm and (history_task is None or not history_task.is_alive()):
@@ -314,7 +320,11 @@ def run(db, args, pool, *, view):
                         if saved.rowcount:
                             queue_alerts(db, day, [{"id": "auction:" + day, "card": auction_card(auction)}])
                     worker.wake.set()
+            had_primary = feed.tdx is not None
             points = feed.poll() if segment(now.timestamp()) else []
+            if had_primary and feed.tdx is None:
+                next_probe = time.monotonic() + 30
+                probe_delay = 60
             new = []
             if segment(now.timestamp()):
                 stats["polls"] += 1
@@ -359,9 +369,12 @@ def run(db, args, pool, *, view):
             view[0] = {**status, "phase":phase,
                        "updated": now.timestamp(), "latency": feed.round_trip, "fresh": len(points),
                        "priority": "通达信" if feed.tdx else "腾讯",
+                       "quoteEngine": feed.engine_status(next_probe - started, probe is not None),
                        "rows": display_rows(stocks, latest, ref, coverage, tape),
                        "events": display_events(events, stocks), "index":index_tape.state, "auction":auction,
                        "delivery": delivery_status(db, day), "_liveMinutes": tape.open_minutes()}
+            if notify := getattr(view, "notify", None):
+                notify()
             if time.monotonic() >= next_log and stats["polls"]:
                 LOG.info("快照 %s/%s，轮询 %s ms，累计新快照 %s", len(points), len(stocks), feed.round_trip, stats["ticks"])
                 next_log = time.monotonic() + 60
@@ -436,6 +449,8 @@ def supervise(db, args, view, pinned_day):
                     elif now.time() >= dt.time(15, 5):
                         phase = "收盘回看"
                     view[0] = current_view(db, pool, active_day.isoformat(), phase)
+                    if notify := getattr(view, "notify", None):
+                        notify()
                     snapshot_key = key
                 if (args.command == "run" and pool and active_day == now.date() and finished != active_day
                         and dt.time(9,20) <= now.time() < dt.time(15,5)):
@@ -443,11 +458,15 @@ def supervise(db, args, view, pinned_day):
                         snapshot_key = None
                         continue
                     view[0] = {**view[0], "phase": "已结束监控", "fresh": 0}
+                    if notify := getattr(view, "notify", None):
+                        notify()
                     finished = active_day
             except (RuntimeError, OSError, ValueError, sqlite3.Error) as error:
                 retry_at = time.monotonic() + retry_delay
                 LOG.warning("监控暂不可用，%s 秒后重试：%s", retry_delay, type(error).__name__)
                 view[0] = {**view[0], "phase": "监控等待重试", "fresh": 0}
+                if notify := getattr(view, "notify", None):
+                    notify()
                 retry_delay = min(60, retry_delay * 2)
             time.sleep(3)
     finally:

@@ -27,6 +27,22 @@ STAMP = DAY.isoformat()
 
 
 class MonitoringTests(unittest.TestCase):
+    def test_waking_next_trading_day_exits_before_sampling_old_pool(self):
+        start = dt.datetime(2026, 12, 2, 10, tzinfo=SHANGHAI)
+        clock = Mock()
+        clock.now.side_effect = [start, start + dt.timedelta(days=1)]
+        pool = {"sourceDate": "2026-12-01", "issues": [], "sectors": [], "stocks": []}
+        args = SimpleNamespace(day=DAY, db=Path(":memory:"), source="tencent",
+                               seconds=None, output=None, send=False)
+        with closing(open_store(":memory:")) as db:
+            db.execute("INSERT INTO sprite_sessions VALUES(?)", (STAMP,))
+            with (patch.object(sprite.dt, "datetime", clock), patch.object(sprite, "AlertWorker") as worker,
+                  patch.object(sprite, "QuotesFeed") as feed):
+                self.assertIs(sprite.run(db, args, pool, view=[{}]), False)
+                feed.return_value.poll.assert_not_called()
+                feed.return_value.close.assert_called_once()
+                worker.return_value.close.assert_called_once()
+
     def test_direct_seal_fractional_poll_gaps(self):
         stamp = dt.datetime(2026,12,2,10,0,tzinfo=SHANGHAI).timestamp()
         for seconds,expected in ((3.05,True),(6,True),(6.01,False)):
@@ -104,7 +120,7 @@ class MonitoringTests(unittest.TestCase):
         base = {"sourceDate":"2026-12-01","sectors":[],"issues":[],"stocks":[stock("sh600000")]}
         added = {**base,"stocks":[*base["stocks"],stock("sz300005")]}
         args = SimpleNamespace(day=DAY,db=Path(self.enterContext(tempfile.TemporaryDirectory())) / "archive.sqlite3",source="tencent",tdx=None,seconds=None,output=None,send=False)
-        feed = sprite_feeds.QuotesFeed(base["stocks"])
+        feed = sprite_feeds.QuotesFeed(base["stocks"], source=args.source)
         polled = []
 
         warm_started = threading.Event()

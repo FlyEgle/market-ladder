@@ -7,7 +7,7 @@ import logging
 import signal
 import threading
 import webbrowser
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager, nullcontext
 from pathlib import Path
 
 from market_ladder.core.locks import database_lock
@@ -18,7 +18,9 @@ from market_ladder.sprite.replay import replay
 from market_ladder.sprite.runner import current_view, load_pool, start_monitor, supervise
 from market_ladder.sprite.store import open_store
 from market_ladder.sprite.group_delivery import linked_group
+from market_ladder.workbench.events import LiveView
 from market_ladder.workbench.server import make_server
+from market_ladder.workbench.archive_logs import file_log
 
 LOG = logging.getLogger("sprite")
 
@@ -49,7 +51,8 @@ def main(argv):
     if args.send and args.command != "run":
         parser.error("--send 只用于 run")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(message)s", datefmt="%H:%M:%S")
-    with closing(open_store(args.db)) as db:
+    logfile = args.db.parent / "logs" / f"workbench-{args.port}.log"
+    with file_log(logfile, root=True) if args.command == "run" else nullcontext(), closing(open_store(args.db)) as db:
         pool = None
         if args.command in ("run", "serve") and args.port and not args.seconds:
             try:
@@ -83,7 +86,7 @@ def main(argv):
                 can_run = (args.command == "run" and pool is not None and today.date() == args.day
                            and today.time() < dt.time(15, 5))
                 phase = "正在准备行情" if can_run else "离线回看" if pool else "等待今日观察池"
-                view = [current_view(db, pool, args.day.isoformat(), phase)]
+                view = LiveView([current_view(db, pool, args.day.isoformat(), phase)])
                 server = make_server(args.port, view, args.db, auto_refresh=args.command == "run",
                                      auto_catalyst=(args.command == "run" and pinned_day is None) or args.catalyst_shadow) if args.port else None
                 if server:

@@ -145,20 +145,30 @@ function limitPollDelay(frame, now=Date.now()) {
   return 3000;
 }
 
+function applyRadarFrame(next, generation, pushed=false) {
+  if (generation!==radarView.generation || document.hidden) return;
+  const changed=pushed || next.updated!==liveLimits?.updated || next.ready!==liveLimits?.ready ||
+    next.groupQuoteArchive!==liveLimits?.groupQuoteArchive;
+  liveLimits=next;
+  if (changed) { overview(next); renderFilters(); }
+  renderLimitPanel(next,true);
+}
+
 async function pollLimitRadar(generation) {
+  if (generation!==radarView.generation || document.hidden) return;
+  const schedule=()=>{ if (generation===radarView.generation && !document.hidden)
+    radarView.timer=setTimeout(()=>pollLimitRadar(generation),limitPollDelay(liveLimits)); };
+  if (typeof startStream==='function' && limitPollDelay(liveLimits)===3000 &&
+      startStream('limit',next=>{
+        if (generation!==radarView.generation) return;
+        applyRadarFrame(next,generation,true);
+        if (limitPollDelay(next)>3000) { closeStream('limit'); schedule(); }
+      },()=>pollLimitRadar(generation))) return;
   try {
-    const next=await workbenchRequest('/limit-live');
-    if (generation!==radarView.generation) return;
-    const changed=next.updated!==liveLimits?.updated || next.ready!==liveLimits?.ready ||
-      next.groupQuoteArchive!==liveLimits?.groupQuoteArchive;
-    liveLimits=next;
-    if (changed) { overview(next); renderFilters(); }
-    renderLimitPanel(next,true);
+    applyRadarFrame(await workbenchRequest('/limit-live'),generation);
   } catch(error) {
     if (generation===radarView.generation) $('limit-status').textContent='雷达读取失败 · '+error.message;
-  } finally {
-    if (generation===radarView.generation) radarView.timer=setTimeout(()=>pollLimitRadar(generation),limitPollDelay(liveLimits));
-  }
+  } finally { schedule(); }
 }
 
 function stopLimitPlayback() {
@@ -167,6 +177,7 @@ function stopLimitPlayback() {
 }
 
 function syncLimitRadar(page) {
+  if (typeof closeStream==='function') closeStream('limit');
   clearTimeout(radarView.timer);
   const generation=++radarView.generation;
   stopLimitPlayback();
@@ -216,13 +227,25 @@ $('limit-play').addEventListener('click',async event=>{
   };
   radarView.play=setInterval(step,450); step();
 });
+function openRadarStock(symbol, name, feed, period='intraday') {
+  const frame=liveLimits;
+  const stock=(frame.stocks || []).find(r=>r.symbol===symbol) ||
+    (frame.broken || []).find(r=>r.symbol===symbol) ||
+    [...(frame.floors || []), ...(frame.floorWatch || [])].find(r=>r.symbol===symbol) ||
+    (frame.liveSectors || []).flatMap(group=>group.members || []).find(r=>r.symbol===symbol) || {};
+  openStockDetail({...stock, symbol, code:symbol.slice(2), name:stock.name || name || symbol,
+    groups:stock.groups?.length ? stock.groups : (stock.concepts || []).map(x=>'concept:'+x)},
+    {},frame.date,feed,period,'radar');
+}
+
 $('limit-panel').addEventListener('click',async event=>{
   const button=event.target.closest('button');
   if (!button) return;
   event.stopPropagation();
   const frame=selected(), symbol=button.dataset.radarStock;
   if (symbol) {
-    if (!detail(symbol,undefined,frame)) openStockDetail({symbol,code:symbol.slice(2),name:button.textContent},
+    if (state.limitLive && liveLimits?.date) openRadarStock(symbol,button.textContent);
+    else if (!detail(symbol,undefined,frame)) openStockDetail({symbol,code:symbol.slice(2),name:button.textContent},
       {},frame?.date || state.day);
     return;
   }

@@ -20,7 +20,7 @@ def tdx_history(client, symbol, pages):
     seen = set()
     for page in range(pages):
         rows = client.bars(symbol[2:], frequency="1m", start=800 * page, offset=800)
-        if rows is None or rows.empty:
+        if rows is None or (rows.empty and not getattr(rows, "attrs", {}).get("wire_count")):
             break
         for row in rows.to_dict("records"):
             stamp = str(row["datetime"])
@@ -35,7 +35,7 @@ def tdx_history(client, symbol, pages):
             if min(opened, high, low, close) > 0 and shares is not None:
                 yield stamp[:10], Bar(slot(stamp[11:13] + stamp[14:16]), opened, high, low, close,
                                      float(amount), shares, "通达信1分K")
-        if len(rows) < 800:
+        if getattr(rows, "attrs", {}).get("wire_count", len(rows)) < 800:
             break
         time.sleep(.12)
 
@@ -101,7 +101,7 @@ def bao_history(bs, symbol, start, end):
             yield row["date"], Bar(slot(row["time"][8:12]), opened, high, low, close, amount, shares, "BaoStock 5分K")
 
 
-def intraday(symbol, day):
+def intraday(symbol, day, *, include_quote=False):
     stamp = day.strftime("%Y%m%d")
     now = dt.datetime.now(SHANGHAI)
     wrapped = {}
@@ -138,4 +138,15 @@ def intraday(symbol, day):
         vwap = next((candidate for scale in (100, 1) if cum is not None and lots and lots > 0
                      and minimum - .03 <= (candidate := cum / (lots * scale)) <= maximum + .03), None)
         points[stamp] = [stamp, price, round(vwap, 4) if vwap is not None else None, amount]
-    return [points[stamp] for stamp in sorted(points)]
+    minutes = [points[key] for key in sorted(points)]
+    if not include_quote:
+        return minutes
+    # /day may contain historical bars alongside the latest quote in qt.
+    fields = (result["data"][symbol].get("qt") or {}).get(symbol) or []
+    quote = {}
+    if (len(fields) > 47 and fields[2] == symbol[2:]
+            and str(fields[30])[:8] == day.strftime("%Y%m%d")):
+        quote = {"reference": number(fields[4]), "upper": number(fields[47])}
+        if (cash := number(fields[37])) is not None:
+            quote["amount"] = cash * 10_000
+    return {"minute": minutes, **quote} if minutes else {}

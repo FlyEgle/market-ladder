@@ -45,8 +45,10 @@ class Element {
 }
 
 function load(...files) {
+  const overrides = typeof files[0] === 'object' ? files.shift() : {};
   const elements = new Map();
   const $ = id => {
+    if (id in overrides) return overrides[id];
     if (id === 'sprite-canvas') return null;
     if (!elements.has(id)) elements.set(id, new Element());
     return elements.get(id);
@@ -1266,7 +1268,7 @@ test('strategy replay is fetched on expansion only, cached across tabs, and rend
 });
 test('system panel reflects the maintenance gate, lazy delivery receipts and filters either destination',async()=>{
   const calls=[];
-  const health={radar:{status:'收盘核验'},sprite:{total:2,covered:2},catalyst:{},feishu:{group:{}},storage:{bytes:1024,walBytes:0,tables:{detail:{rows:2,days:1}}},canMaintain:false};
+  const health={radar:{status:'收盘核验',source:'通达信',engine:'eltdx',node:'example:7709'},sprite:{total:2,covered:2},catalyst:{},feishu:{group:{}},storage:{bytes:1024,walBytes:0,tables:{detail:{rows:2,days:1}}},canMaintain:false};
   const {run,$}=extensionHarness(async route=>{
     calls.push(route);
     if(route==='/system-health')return health;
@@ -1275,6 +1277,7 @@ test('system panel reflects the maintenance gate, lazy delivery receipts and fil
   });
   await run("mount('settings',findElement,String,api)");
   assert.match($('ops-health').innerHTML,/id="ops-maintain" disabled/);
+  assert.match($('ops-health').innerHTML,/通达信 · eltdx · example:7709/);
   assert.equal(($('ops-health').innerHTML.match(/class="ops-metric"/g)||[]).length,5);
   assert.ok(!calls.includes('/feishu-cards'));
   $('ops-filter').value='all'; await $('ops-log-refresh').onclick();
@@ -1336,4 +1339,142 @@ test('holdings can be edited offline and show current price, P/L and distance to
   await $('holding-list').onclick({target:{closest:()=>({dataset:{remove:saved.code}})}});
   assert.equal(calls.at(-1).body.action,'remove');
   assert.match($('holding-list').innerHTML,/尚未设置持仓/);
+});
+
+test('archive status shows the child error, log file and upstream retry without an error state', () => {
+  const {run,$} = load('workbench.js','tape-chart.js');
+  run("paintRefresh({state:'error', day:'2026-12-08', error:'归档进程退出码 7 · 文件写入失败', logPath:'data/logs/refresh.log'})");
+  assert.match($('refresh-message').textContent,/退出码 7.*文件写入失败.*refresh\.log/);
+  run("paintRefresh({state:'deferred', message:'龙虎榜尚无新增可核验数据', nextRetry:'2099-12-09T00:05:00+08:00'})");
+  assert.equal($('refresh-label').textContent,'等待收盘数据');
+  assert.match($('refresh-retry').textContent,/自动重试/);
+  run("paintRefresh({state:'deferred', day:'2026-12-01', historical:true})");
+  assert.match($('refresh-label').textContent,/历史补档/);
+  run("paintRefresh({state:'idle'})");
+  assert.equal($('refresh-status').hidden,true);
+  run("paintRefresh({state:'provisional', day:'2026-12-09'})");
+  assert.equal($('refresh-label').textContent,'收盘初版');
+});
+
+test('sprite SSE coalesces frames during chart updates, closes when hidden and falls back on error',async()=>{
+  const {env,run}=load('workbench.js');
+  const streams=[],painted=[],sounds=[];
+  let finish;
+  env.served=true;
+  env.EventSource=class {
+    constructor(path){this.path=path;streams.push(this);}
+    close(){this.closed=true;}
+  };
+  env.painted=painted;env.sounds=sounds;
+  env.slowChart=()=>new Promise(resolve=>{finish=resolve;});
+  run("wb.page='sprite';paintTapeLists=()=>painted.push(wb.sprite.updated);playTapeEvents=s=>sounds.push(s.updated);loadHoldings=()=>{};refreshTapeChart=slowChart;pollTape()");
+  const emit=(stream,i)=>stream.onmessage({data:JSON.stringify({updated:i,mode:'live',phase:'监控中'})});
+  emit(streams[0],1);emit(streams[0],2);emit(streams[0],3);
+  assert.deepEqual(painted,[1]);
+  finish();await new Promise(setImmediate);assert.deepEqual(painted,[1,3]);assert.deepEqual(sounds,[1,3]);
+  finish();await new Promise(setImmediate);
+  env.document.hidden=true;run('syncTapeVisibility()');
+  assert.equal(streams[0].closed,true);emit(streams[0],4);
+  env.document.hidden=false;run('syncTapeVisibility()');
+  assert.equal(streams.length,2);
+  let polls=0;env.fallback=async()=>{polls++;return {mode:'live',updated:5};};
+  run('workbenchRequest=fallback;refreshTapeChart=async()=>{}');
+  streams[1].onerror();await new Promise(setImmediate);
+  assert.equal(streams[1].closed,true);assert.equal(polls,1);assert.deepEqual(painted,[1,3,5]);
+});
+
+test('radar SSE lease rejects obsolete generations and closes on a final frame',()=>{
+  const {env,run}=load('workbench.js','limit-radar.js');
+  env.served=true;env.liveLimits=null;
+  const streams=[];env.EventSource=class {constructor(path){this.path=path;streams.push(this);}close(){this.closed=true;}};
+  env.renderFilters=env.overview=()=>{};run('renderLimitPanel=()=>{};pollLimitRadar(0)');
+  assert.equal(streams[0].path,'/events/limit');
+  run('radarView.generation++');
+  streams[0].onmessage({data:'{"updated":1}'});assert.equal(env.liveLimits,null);
+  run("closeStream('limit');pollLimitRadar(1)");
+  streams[1].onmessage({data:'{"updated":2,"status":"盘后补录"}'});
+  assert.equal(streams[1].closed,true);assert.equal(env.liveLimits.updated,2);
+});
+
+test('repeat tape clicks keep the visible series, refit after a real clear and preserve it on failure', async () => {
+  const canvas = new Element();
+  canvas.getBoundingClientRect = () => ({width:640,height:320});
+  const {run,env,$} = load({'sprite-canvas':canvas},'workbench.js','tape-chart.js');
+  $('sprite-time-axis').style = {};
+  const sizes = [];
+  let fits = 0, finish;
+  const noop = () => {};
+  const line = {setData:values=>sizes.push(values.length), setMarkers:noop, applyOptions:noop,
+    createPriceLine:()=>({}),removePriceLine:noop};
+  env.api={resize:noop,applyOptions:noop,timeScale:()=>({fitContent:()=>++fits}),priceScale:()=>({width:()=>40})};
+  env.line = line;
+  env.window.LightweightCharts = {ColorType:{Solid:0},LineStyle:{Dashed:1}};
+  env.chartPalette = () => ({});
+  env.payload={reference:10,minute:[[600,10,10,100]],ticks:[],median:[[600,170]],index:[],events:[],baselineSource:'5分钟折算基准'};
+  run(`Object.assign(tapeChart,{api,priceSeries:line,vwap:line,index:line,axis:line,volume:line,median:line});
+    wb.page='sprite'; wb.sprite={day:'2026-12-09',rows:[{symbol:'sh600000',reference:10},{symbol:'sz000001',reference:10}]};
+    paintTapeLists=()=>{}; workbenchRequest=async()=>({...payload});`);
+  await run("selectTapeStock('sh600000')");
+  assert.equal(fits,1);
+  const painted = sizes.length;
+  env.waiting = () => new Promise(resolve=>{finish=resolve});
+  const pending = run("workbenchRequest=waiting; selectTapeStock('sh600000')");
+  assert.equal(sizes.length,painted);
+  assert.equal(run('wb.chart.minute.length'),1);
+  finish({...env.payload});
+  await pending;
+  assert.equal(fits,1);
+  await run("workbenchRequest=async()=>{throw Error('网络中断')}; selectTapeStock('sh600000')");
+  assert.match($('sprite-chart-note').textContent,/网络中断.*保留/);
+  assert.ok(run("tapeChart.readouts.size===1 && wb.chart.minute.length===1"));
+  run('wb.chart=null; paintTapeChart()');
+  assert.ok(run('tapeChart.symbol===null && tapeChart.day===null'));
+  await run("workbenchRequest=async()=>({...payload}); selectTapeStock('sh600000')");
+  assert.equal(fits,2);
+  let release;
+  env.slow=()=>new Promise(resolve=>{release=resolve});
+  const outdated=run("workbenchRequest=slow; selectTapeStock('sz000001')");
+  await run("workbenchRequest=async()=>({...payload}); selectTapeStock('sh600000')");
+  release({...env.payload,minute:[[600,17,17,700]]});
+  await outdated;
+  assert.equal(run('wb.chart.minute[0][1]'),10);
+  assert.match($('sprite-baseline-label').textContent,/折线.*20 日.*中位数.*5分钟折算/);
+  assert.match(fs.readFileSync(path.join(__dirname,'../web/templates/sprite_panel.html'),'utf8'),/下方柱：每分钟成交额/);
+});
+
+test('live radar opens the detail endpoint on the radar date and keeps its same-day quote', async () => {
+  const {run,$,env}=load('limit-radar.js','stock-dialog.js','stock-chart.js');
+  env.served=true;
+  env.selected=()=>({date:'2026-12-08'});
+  env.state={limitLive:true};
+  env.liveLimits={date:'2026-12-09',stocks:[{symbol:'sh600000',name:'浦发银行',close:11.1,upper:11.1,
+    change:10,openTimes:2,sealAmount:2e8,firstSeal:'09:46:20'}]};
+  $('detail').showModal=()=>{$('detail').open=true};
+  run('stopChartDrag=()=>{};showFeed=()=>{};showMarketChart=()=>{};showStockFacts=()=>{};');
+  let request;
+  env.fetch=async url=>{request=new URL('http://local'+url);return {ok:true,json:async()=>({
+    adjustment:'2',day:[['2026-12-08']],intraday:[],intradayDay:'2026-12-09',intradayLive:true,
+    stock:{upper:10,close:9,openTimes:0}})};};
+  await $('limit-panel').listeners.click({stopPropagation(){},target:{closest:()=>({dataset:{radarStock:'sh600000'}})}});
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(request.pathname,'/stock-detail');
+  assert.deepEqual([request.searchParams.get('day'),request.searchParams.get('context')],['2026-12-09','radar']);
+  assert.deepEqual(Array.from(run('[chartState.stock.upper,chartState.stock.close,chartState.stock.openTimes,chartState.data.intradayUpper]')),[11.1,11.1,2,11.1]);
+  assert.match(run('minuteCaption()'),/今日盘中实时分时（2026-12-09）/);
+});
+
+test('watch archive drilldown uses the selected historical day; latest pool opens its monitoring day', () => {
+  const {run,env} = load('overview.js');
+  env.wb={page:'watch'};
+  env.state={limitLive:false};
+  env.served=true;
+  env.stock={symbol:'sh600000',code:'600000',tags:[]};
+  const session=(date,targetDate)=>({date,stocks:[],observation:{stocks:[env.stock],targetDate}});
+  env.data=[session('2026-12-09','2026-12-10'),session('2026-12-07','2026-12-08')];
+  let day;
+  env.openStockDetail=(_s,_d,requestDay)=>{day=requestDay;};
+  run('detail(stock.symbol,undefined,data[1])');
+  assert.equal(day,'2026-12-07');
+  run('detail(stock.symbol,undefined,data[0])');
+  assert.equal(day,'2026-12-10');
 });

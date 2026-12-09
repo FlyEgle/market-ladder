@@ -101,13 +101,12 @@ function showMarketChart() {
     }
   }
   const chartDay = chartState.data.chartDay || chartState.data.day?.at(-1)?.[0];
-  const minuteDay = chartState.data.intradayDay || chartState.day;
   const adjustmentSource = chartState.data.adjustment!=='2' ? '旧归档未复权' :
     chartState.data.dailySource==='腾讯前复权' ? '腾讯前复权 · 部分成交额待补' : 'BaoStock 前复权';
   $('chart-empty').textContent = chartState.detailLoading ? '正在读取个股行情…' :
-    '该交易日的' + ({intraday:'分时',day:'日 K ',week:'周 K ',year:'年 K '}[period]) + '数据暂缺。';
-  $('chart-note').textContent = !points.length ? '' : period === 'intraday' ?
-    [minuteDay && minuteDay + ' 交易日', chartState.data.intradaySource || '腾讯分时',
+    period === 'intraday' && chartState.data.intradayLive ? '今日分时暂缺' : '该交易日的' + ({intraday:'分时',day:'日 K ',week:'周 K ',year:'年 K '}[period]) + '数据暂缺。';
+  $('chart-note').textContent = period === 'intraday' && chartState.detailLoading && !points.length ? '' : period === 'intraday' ?
+    [minuteCaption(), chartState.data.intradayLive && chartState.data.intradaySource,
       '蓝线价格 · 金线均价（可核验时） · 下图为每分钟成交额'].filter(Boolean).join(' · ') :
     '滚轮缩放 · 左右拖拽 · ' + adjustmentSource +
     ' · 均线按当前 K 线周期计算' +
@@ -160,7 +159,8 @@ function paintMarketChart() {
   ctx.clearRect(0,0,width,height);
   const intraday = chartState.period === 'intraday';
   const {intradayDay, detailDay} = chartState.data;
-  const upper = !intradayDay || !detailDay || intradayDay === detailDay ? chartState.stock.upper : null;
+  const upper = 'intradayUpper' in chartState.data ? chartState.data.intradayUpper :
+    (!intradayDay || !detailDay || intradayDay === detailDay ? chartState.stock.upper : null);
   const averages = intraday ? null : chartAverages();
   const rangeStart = intraday ? 0 : chartRange(allChartRows().length).start;
   const visibleAverages = intraday ? [] : averagePeriods.filter(key => !chartState.hiddenAverages.has(key));
@@ -350,6 +350,7 @@ canvas.addEventListener('keydown', (event) => {
 new ResizeObserver(() => paintMarketChart()).observe(canvas);
 stockDialog.addEventListener('close', () => {
   clearTimeout(chartState.detailTimer);
+  clearTimeout(chartState.minuteTimer);
   chartState.detailVersion++;
   stopChartDrag();
 });

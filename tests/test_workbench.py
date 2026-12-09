@@ -97,6 +97,24 @@ class WorkbenchTests(unittest.TestCase):
                 self.assertEqual(write_bars(db,"sh600000",1,[(STAMP,bar)]),0)
 
 
+    def test_intraday_ttl_and_historical_ttl_coexist(self):
+        cache = ChartCache(ttl=300, live_ttl=18)
+        wall = dt.datetime(2026,12,9,14,48,tzinfo=SHANGHAI)
+        def fetch(day, elapsed, clock=wall):
+            def submit(*key):
+                f = Future()
+                f.set_result({"minute":[key]})
+                return f
+            return cache.fetch(("sh600000",day), elapsed, submit, wall=clock)
+        live, history = fetch("2026-12-09", 0), fetch("2026-12-08", 0)
+        self.assertIs(live, fetch("2026-12-09", 17.9))
+        self.assertIsNot(live, fetch("2026-12-09", 18))
+        self.assertIs(history, fetch("2026-12-08", 299))
+        self.assertIsNot(history, fetch("2026-12-08", 300))
+        after_close = wall.replace(hour=15, minute=5)
+        final = fetch("2026-12-09", 301, after_close)
+        self.assertIs(final, fetch("2026-12-09", 600, after_close))
+
     def test_cache_bound_expiry_recovers_empty_and_avoids_queued_flood(self):
         cache = ChartCache(2,10)
         def submit(code,_):

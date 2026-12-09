@@ -2,7 +2,7 @@
 
 import base64
 import gzip
-import json
+from market_ladder.core.fast_json import dumps_json_bytes, dumps_json_str, loads_json
 
 from market_ladder.core.retention import decode_archive
 from market_ladder.feeds.market import decimal
@@ -66,7 +66,7 @@ def render_session(db, day, excluded_codes, *, include_details=True):
     session["details"] = {}
     if include_details:
         wanted = detail_candidates(session)
-        session["details"] = {symbol: json.loads(raw) for symbol, raw in db.execute(
+        session["details"] = {symbol: loads_json(raw) for symbol, raw in db.execute(
             "SELECT symbol,payload FROM detail WHERE day=?", (day,)) if symbol in wanted}
     else:
         for row in (session["observation"] or {}).get("stocks", ()):
@@ -74,7 +74,7 @@ def render_session(db, day, excluded_codes, *, include_details=True):
                 bars = db.execute("SELECT json_extract(payload,'$.day') FROM detail WHERE day=? AND symbol=?",
                                   (day, row["symbol"])).fetchone()
                 if bars and bars[0]:
-                    session["details"][row["symbol"]] = {"day": json.loads(bars[0])}
+                    session["details"][row["symbol"]] = {"day": loads_json(bars[0])}
     add_archived_front_activity(session, archive)
     if not include_details:
         session["details"] = {}
@@ -94,14 +94,13 @@ def render_page(db, excluded_codes, *, service=False):
         # and the radar/seat reports inline while keeping historical sessions lazy.
         fields = ("clusterRotation", "limitRadar", "seatBoard", "capacity", "groups", "observation", "stocks")
         panels = {key: public[0][key] for key in fields if key in public[0]}
-        encoded = json.dumps(panels, ensure_ascii=False, separators=(",", ":")).encode()
+        encoded = dumps_json_bytes(panels)
         if len(encoded) > 256_000:
             for key in panels:
                 del public[0][key]
             public[0]["_panelsGzip"] = base64.b64encode(gzip.compress(encoded, compresslevel=6, mtime=0)).decode("ascii")
-    payload = json.dumps(public, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c")
-    seats = json.dumps({"kinds": KIND_LABELS, "rows": catalogue(db, excluded_codes)}, ensure_ascii=False,
-                       separators=(",", ":")).replace("<", "\\u003c")
+    payload = dumps_json_str(public).replace("<", "\\u003c")
+    seats = dumps_json_str({"kinds": KIND_LABELS, "rows": catalogue(db, excluded_codes)}).replace("<", "\\u003c")
     template = (WEB_DIR / "templates/index.html").read_text(encoding="utf-8")
     styles = "" if service else "\n".join(read_asset("styles", name) for name in STYLES)
     scripts = [read_asset("scripts", name) for name in SCRIPTS]

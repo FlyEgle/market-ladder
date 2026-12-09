@@ -3,6 +3,7 @@ import datetime as dt
 import json
 import math
 from collections import defaultdict
+from itertools import chain, islice
 from statistics import median
 
 from market_ladder.feeds.market import day_history, market_board, risky_name
@@ -18,6 +19,10 @@ def finite(value):
 
 COLUMNS = "day,symbol,close,previous,amount,turnover,open,low,upper"
 INSERT_QUOTES = f"INSERT INTO market_daily_quotes({COLUMNS}) VALUES(?,?,?,?,?,?,?,?,?)"
+_DAILY_FIELDS = COLUMNS.split(",")[2:]
+REPLACE_CHANGED = INSERT_QUOTES + " ON CONFLICT(day,symbol) DO UPDATE SET " + ", ".join(
+    f"{field}=excluded.{field}" for field in _DAILY_FIELDS
+) + " WHERE " + " OR ".join(f"{field} IS NOT excluded.{field}" for field in _DAILY_FIELDS)
 FILL_QUOTES = INSERT_QUOTES + """ ON CONFLICT(day,symbol) DO UPDATE SET
     open=COALESCE(market_daily_quotes.open,excluded.open), low=COALESCE(market_daily_quotes.low,excluded.low),
     upper=COALESCE(market_daily_quotes.upper,excluded.upper)
@@ -36,11 +41,30 @@ def quote_rows(day, quotes, observations=None):
                 n if n is not None and n>0 else None for n in prices)
 
 
+def insert_quote_batches(db, statement, values):
+    # Stay below SQLite's legacy 999-variable limit (9 columns per row).
+    # Bind the same rows in the same transaction, with fewer Python/SQLite calls.
+    rows = iter(values)
+    while batch := list(islice(rows, 100)):
+        sql = statement.replace("VALUES(?,?,?,?,?,?,?,?,?)",
+                                "VALUES" + ",".join(["(?,?,?,?,?,?,?,?,?)"] * len(batch)))
+        db.execute(sql, tuple(chain.from_iterable(batch)))
+
+
 def store_closes(db, day, quotes, observations=None):
     if not quotes:
         return
-    db.execute("DELETE FROM market_daily_quotes WHERE day=?",(day,))
-    db.executemany(INSERT_QUOTES,quote_rows(day,quotes,observations))
+    # Preserve full-day replacement semantics while avoiding delete/reinsert of
+    # thousands of identical closes on every provisional/final archive refresh.
+    rows = list(quote_rows(day, quotes, observations))
+    symbols = {row[1] for row in rows}
+    # Acquire the same write transaction as the former DELETE before reading keys.
+    if not db.in_transaction:
+        db.execute("BEGIN IMMEDIATE")
+    previous = db.execute("SELECT symbol FROM market_daily_quotes WHERE day=?", (day,))
+    removed = [(day, symbol) for symbol, in previous if symbol not in symbols]
+    db.executemany("DELETE FROM market_daily_quotes WHERE day=? AND symbol=?", removed)
+    insert_quote_batches(db, REPLACE_CHANGED, rows)
 
 
 def seed_local_history(db, day):
@@ -65,7 +89,7 @@ def seed_local_history(db, day):
                 changes.append(row)
         if changes:
             with db:
-                db.executemany(INSERT_QUOTES.replace("INSERT INTO","INSERT OR REPLACE INTO"),changes)
+                insert_quote_batches(db, INSERT_QUOTES.replace("INSERT INTO","INSERT OR REPLACE INTO"), changes)
     return complete
 
 

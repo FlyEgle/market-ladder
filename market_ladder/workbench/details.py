@@ -4,13 +4,13 @@ import datetime as dt
 import json
 import subprocess
 import sys
+import time
 
 from market_ladder.core.retention import decode_archive
-from market_ladder.core.time_utils import bar_segment, minute_slot
+from market_ladder.workbench.series import minute_layers
 from market_ladder.feeds.market import decimal, market_board
 from market_ladder.review.details import CHART_ADJUSTMENT, archived_detail, archived_quote
 from market_ladder.review.lhb import aliases_by_key, annotated_stocks, archive_lhb
-from market_ladder.sprite.engine import MAX_GAP
 from market_ladder.watch.selector import quote_change
 
 KLINE_FIELDS = ("day", "week", "year", "movingAverages", "dailySource", "adjustment")
@@ -69,53 +69,59 @@ def completed_archive(db, requested, now):
 def earlier_detail(db, symbol, day):
     rows = db.execute("""SELECT day,payload FROM detail WHERE symbol=? AND day<?
         ORDER BY day DESC LIMIT 12""", (symbol, day))
-    chart, minute, series = {}, None, []
-    for saved_day, raw in rows:
+    for _, raw in rows:
         item = json.loads(raw)
-        if not chart and item.get("adjustment") == CHART_ADJUSTMENT and item.get("day"):
-            chart = {field: item[field] for field in KLINE_FIELDS if field in item}
-        if not series and item.get("intraday"):
-            minute, series = saved_day, item["intraday"]
-        if chart and series:
-            break
-    return chart, minute, series
+        if item.get("adjustment") == CHART_ADJUSTMENT and item.get("day"):
+            return {field: item[field] for field in KLINE_FIELDS if field in item}
+    return {}
 
 
-def local_minutes(db, symbol, day, *, now=None, partial=None):
-    rows = db.execute("""SELECT slot,closed,amount FROM sprite_bars
-        WHERE day=? AND symbol=? AND width=1 ORDER BY slot""", (day, symbol))
-    limit = minute_slot(now) if now is not None else 900
-    points = {slot: [price, None, amount] for slot, price, amount in rows if slot <= limit}
-    if now is not None:
-        ticks = db.execute("""SELECT stamp,price,amount,shares FROM sprite_ticks
-            WHERE day=? AND symbol=? AND stamp<=? ORDER BY stamp""", (day, symbol, now))
-        for stamp, price, amount, shares in ticks:
-            slot = minute_slot(stamp)
-            if bar_segment(slot):
-                points.setdefault(slot, [price, None, None])[1] = amount / shares if shares > 0 else None
-        if partial and -2 <= now - partial["stamp"] <= MAX_GAP and partial["slot"] == limit:
-            points.setdefault(limit, [partial["price"], partial["vwap"], partial["amount"]])
+def local_minutes(db, symbol, day, *, now=None, partial=None, remote=()):
+    points, _, partial, _ = minute_layers(db, day, symbol, remote,
+                                          time.time() if now is None else now, partial)
+    if partial:
+        points[partial["slot"]] = [partial["price"], partial["vwap"], partial["amount"]]
     return [[f"{slot // 60:02d}{slot % 60:02d}", *points[slot]] for slot in sorted(points)]
 
 
-def stock_detail_response(db, symbol, day, payload, snapshot, *, requested, now, watching=False, partial=None):
+def minute_payload(db, symbol, day, now, *, realtime, remote, archive=(), partial=None, upper=None):
+    minutes = local_minutes(db, symbol, day, now=now.timestamp(), partial=partial,
+                            remote=remote.get("minute") or archive or ())
+    source = "历史归档分时"
+    if realtime:
+        source = "盘中实时分时" if remote.get("minute") else ("短线精灵分时" if minutes else "今日分时暂缺")
+    return {"intraday": minutes, "intradayDay": day, "intradaySource": source,
+            "intradayLive": realtime, "intradayUpper": upper or remote.get("upper"),
+            "intradayRefresh": realtime and now.time() < dt.time(15, 5)}
+
+
+def stock_detail_response(db, symbol, day, payload, snapshot, *, requested, now,
+                          partial=None, remote=None, live_upper=None, realtime=None):
     result = dict(payload)
-    earlier_chart, earlier_day, earlier_minutes = ({}, None, [])
-    needs_adjusted_chart = result.get("adjustment") != CHART_ADJUSTMENT or not result.get("day")
-    if needs_adjusted_chart or not result.get("intraday"):
-        earlier_chart, earlier_day, earlier_minutes = earlier_detail(db, symbol, day)
-    if needs_adjusted_chart and earlier_chart:
-        result.update(earlier_chart)
-    trading_day = now.date().isoformat()
-    live = local_minutes(db, symbol, trading_day, now=now.timestamp(), partial=partial) if watching else []
-    if live:
-        result.update(intraday=live, intradayDay=trading_day, intradaySource="短线精灵分时")
-    elif result.get("intraday"):
-        result.update(intradayDay=day, intradaySource="腾讯分时")
-    elif minutes := local_minutes(db, symbol, day):
-        result.update(intraday=minutes, intradayDay=day, intradaySource="本地分时归档")
-    elif earlier_minutes:
-        result.update(intraday=earlier_minutes, intradayDay=earlier_day, intradaySource="腾讯分时归档")
+    if result.get("adjustment") != CHART_ADJUSTMENT or not result.get("day"):
+        result.update(earlier_detail(db, symbol, day))
+    today = now.date().isoformat()
+    if realtime is None:
+        realtime = requested == today and now.time() >= dt.time(9, 30) and (day != today or now.time() < dt.time(15))
+    minute_day = requested if requested <= today else day
+    remote = remote or {}
+    archive = payload.get("intraday") if not realtime and day == minute_day else None
+    upper = live_upper if realtime else snapshot.get("upper") if day == minute_day else None
+    result.update(minute_payload(db, symbol, minute_day, now, realtime=realtime, remote=remote,
+                                 archive=archive, partial=partial, upper=upper))
+    minutes = result["intraday"]
+    if realtime:
+        # Keep yesterday's fundamentals, but never relabel its quote as today's.
+        snapshot = {k:v for k,v in snapshot.items() if k not in
+                    ("close", "previous", "upper", "change", "amount")}
+        if remote.get("amount") is not None:
+            snapshot["amount"] = remote["amount"]
+        if minutes:
+            snapshot["close"] = minutes[-1][1]
+        if remote.get("reference") and minutes:
+            snapshot.update(previous=remote["reference"], change=(minutes[-1][1]/remote["reference"]-1)*100)
+        if result["intradayUpper"]:
+            snapshot["upper"] = result["intradayUpper"]
     result["stock"] = snapshot
     result["requestedDay"] = requested
     result["detailDay"] = day

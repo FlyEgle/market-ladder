@@ -46,13 +46,20 @@ function paintWorkbenchMode(state) {
 function paintRefresh(status) {
   const labels={running:'正在刷新',busy:'后台正在归档',waiting:'归档状态已更新',deferred:'等待收盘数据',done:'刷新完成',provisional:'收盘初版',warning:'归档已更新',error:'刷新未完成',skipped:'本次未更新'};
   const panel=$('refresh-status');
+  if (status.state==='idle') {
+    delete panel.dataset.state;
+    paintRefreshButton('idle');
+    return;
+  }
   if (!labels[status.state]) return;
   panel.dataset.state=status.state;
   paintRefreshButton(status.state);
   const retry=status.nextRetry && Date.parse(status.nextRetry);
   const text={
-    'refresh-label':labels[status.state],
-    'refresh-message':[status.day, status.message || status.error].filter(Boolean).join(' · '),
+    'refresh-label':(status.historical || (status.requestDate && status.day < status.requestDate) ? '历史补档 · ' : '') + labels[status.state],
+    'refresh-message':[status.day, status.message || status.error,
+      ['error','warning','deferred'].includes(status.state) && status.logPath ? '日志 '+status.logPath : null
+    ].filter(Boolean).join(' · '),
     'refresh-retry':retry ? (retry>Date.now() ? '预计 '+refreshClock.format(retry)+(status.nextStep==='lhb'?' 龙虎榜补抓':status.nextStep==='verify'?' 自动复核':' 自动重试') : '即将自动重试') : ''
   };
   for (const [id, value] of Object.entries(text)) {
@@ -144,7 +151,10 @@ function showWorkbenchSettings(config) {
 let holdingModule;
 function loadHoldings() {
   if (!$('holding-panel')) return;
-  if (!holdingModule) holdingModule=import('/assets/holdings.js').then(m=>m.mountHoldings($,esc,workbenchRequest,()=>wb.sprite))
+  if (!holdingModule) holdingModule=import('/assets/holdings.js').then(m=>m.mountHoldings($,esc,workbenchRequest,()=>wb.sprite, stock=>{
+    const day=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date());
+    openStockDetail(stock,{},day,'notices','intraday','sprite');
+  }))
     .catch(error=>{holdingModule=null;throw error;});
   holdingModule.then(refresh=>refresh()).catch(error=>{$('holding-status').textContent=error.message;});
 }
@@ -190,12 +200,78 @@ if (served) {
   });
 }
 
+// A tab leases one native stream. Stale callbacks cannot close its successor.
+const liveStream = {source:null, kind:'', failures:{}, retryAt:{}};
+
+function closeStream(kind) {
+  if (!liveStream.source || (kind && kind !== liveStream.kind)) return;
+  const source=liveStream.source;
+  liveStream.source=null;
+  liveStream.kind='';
+  source.close();
+}
+
+function startStream(kind, receive, fallback) {
+  if (!served || document.hidden || typeof EventSource !== 'function' ||
+      Date.now() < (liveStream.retryAt[kind] || 0)) return false;
+  if (liveStream.source && kind===liveStream.kind) return true;
+  closeStream();
+  let source;
+  function failed() {
+    if (liveStream.source !== source) return;
+    closeStream(kind);
+    const wait=Math.min(60000,3000 * 2 ** (liveStream.failures[kind] || 0));
+    liveStream.failures[kind]=Math.min(5,(liveStream.failures[kind] || 0)+1);
+    liveStream.retryAt[kind]=Date.now()+wait;
+    fallback();
+  }
+  try { source=new EventSource('/events/'+kind); }
+  catch { return false; }
+  liveStream.source=source;
+  liveStream.kind=kind;
+  source.onmessage=event=>{
+    if (source !== liveStream.source || document.hidden) return;
+    try {
+      const next=JSON.parse(event.data);
+      liveStream.failures[kind]=0;
+      receive(next);
+    } catch { failed(); }
+  };
+  source.onerror=failed;
+  return true;
+}
+
+function resetTapeStream() {
+  closeStream('sprite');
+  clearTimeout(wb.timer);
+  clearTimeout(wb.chartTimer);
+  wb.generation=(wb.generation || 0)+1;
+  wb.pendingSprite=null;
+}
+
+function syncTapeVisibility() {
+  if (!served) return;
+  resetTapeStream();
+  if (wb.page==='sprite' && !document.hidden) pollTape();
+  if (wb.page==='review' && typeof syncLimitRadar==='function' && state.limitLive) {
+    if (document.hidden) {
+      closeStream('limit');
+      clearTimeout(radarView.timer);
+      ++radarView.generation;
+    } else syncLimitRadar('review');
+  }
+}
+
+document.addEventListener('visibilitychange',syncTapeVisibility);
+window.addEventListener?.('pagehide',()=>{closeStream();});
+
 function openWorkbenchPage(page) {
   wb.page = page;
   paintRefreshButton(refreshView.state);
   paintWorkbenchMode(wb.sprite);
   if (!served) return;
-  clearTimeout(wb.timer);
+  resetTapeStream();
+  if (page!=='review') closeStream('limit');
   if (page === 'settings') {
     loadExtensions('settings');
     workbenchRequest('/settings').then(showWorkbenchSettings).catch(error => {
@@ -283,29 +359,56 @@ function playTapeEvents(state) {
   note.start(now); note.stop(now + .23);
 }
 
-async function pollTape() {
-  if (wb.page !== 'sprite' || wb.busy) return;
-  wb.busy = true;
-  const started = performance.now();
+async function applyTapeState(next) {
+  wb.pendingSprite=next;
+  if (wb.busy) return;
+  wb.busy=true;
   try {
-    wb.sprite = await workbenchRequest('/state');
-    if (wb.page === 'sprite') {
+    while (wb.pendingSprite && wb.page==='sprite' && !document.hidden) {
+      if (wb.sprite?.day !== wb.pendingSprite.day) {
+        wb.chart=null; wb.chartError=''; ++wb.chartVersion;
+      }
+      wb.sprite=wb.pendingSprite;
+      wb.pendingSprite=null;
       if (spriteLive(wb.sprite)) playTapeEvents(wb.sprite);
       paintTapeLists();
       loadHoldings();
       await refreshTapeChart();
     }
-  } catch (error) { $('sprite-health').textContent = '行情状态暂不可用'; }
+  } catch { $('sprite-health').textContent='行情状态暂不可用'; }
   finally {
-    wb.busy = false;
-    if (wb.page === 'sprite') wb.timer = setTimeout(pollTape, Math.max(0,3000-(performance.now()-started)));
+    wb.busy=false;
+    if (wb.pendingSprite && wb.page==='sprite' && !document.hidden) applyTapeState(wb.pendingSprite);
+  }
+}
+
+async function pollTape() {
+  if (wb.page!=='sprite' || document.hidden) return;
+  clearTimeout(wb.timer);
+  const generation=wb.generation, started=performance.now();
+  const active=()=>wb.page==='sprite' && !document.hidden && generation===wb.generation;
+  const quiet=next=>next && (!spriteLive(next) || ['收盘回看','离线回看','已结束监控'].includes(next.phase));
+  if (!quiet(wb.sprite) && startStream('sprite',next=>{
+    if (!active()) return;
+    applyTapeState(next);
+    if (quiet(next)) {
+      closeStream('sprite');
+      wb.timer=setTimeout(pollTape,30000);
+    }
+  },()=>{if (active()) pollTape();})) return;
+  try {
+    const next=await workbenchRequest('/state');
+    if (active()) await applyTapeState(next);
+  } catch { if (active()) $('sprite-health').textContent='行情状态暂不可用'; }
+  finally {
+    if (active()) wb.timer=setTimeout(pollTape,Math.max(0,(quiet(wb.sprite)?30000:3000)-(performance.now()-started)));
   }
 }
 
 function guessSelection(rows) {
   if (rows.some(row => row.symbol === wb.symbol)) return;
   wb.symbol = rows[0]?.symbol || '';
-  wb.chart = null;
+  wb.chart = null; wb.chartError=''; ++wb.chartVersion;
   wb.cursor = null;
 }
 
@@ -424,14 +527,60 @@ function renderAuction(auction) {
       '</span></button>').join('') : '<div class="empty">暂无有效样本。</div>'));
 }
 
+function selectTapeStock(symbol) {
+  if (wb.symbol !== symbol) {
+    wb.symbol=symbol;
+    wb.chart=null;
+    wb.chartError='';
+    ++wb.chartVersion;
+    paintTapeLists();
+    paintTapeChart();
+  }
+  return refreshTapeChart();
+}
+
 async function refreshTapeChart() {
   const row = wb.sprite?.rows?.find(item=>item.symbol===wb.symbol);
   if (!row) { paintTapeChart(); return; }
-  const code = row.symbol, day = wb.sprite.day;
-  const version = ++wb.chartVersion;
-  try {
-    const result = await workbenchRequest('/series?' + new URLSearchParams({symbol:code,day}));
-    if (wb.symbol === code && version === wb.chartVersion) wb.chart = result;
-  } catch {}
-  if (wb.symbol === code) paintTapeChart();
+  const code=row.symbol, day=wb.sprite.day, version=wb.chartVersion;
+  const key=day+'/'+code+'/'+version;
+  if (wb.chartRequest?.key===key) return wb.chartRequest.pending;
+  const current=()=>wb.symbol===code && wb.sprite?.day===day && version===wb.chartVersion;
+  const pending=(async()=>{
+    try {
+      const result=await workbenchRequest('/series?'+new URLSearchParams({symbol:code,day}));
+      if (!current()) return;
+      if (!result.minute?.length && !result.ticks?.length && !result.openMinute)
+        throw new Error('暂未取得有效分钟行情');
+      if (!((result.reference || row.reference || wb.chart?.reference)>0))
+        throw new Error('昨收参考价暂缺');
+      if (wb.chart) {
+        // A temporary upstream gap can leave just the local minutes in this response.
+        const minutes=new Map(wb.chart.minute.map(r=>[r[0],r]));
+        for (const r of result.minute) {
+          const old=minutes.get(r[0]);
+          minutes.set(r[0],[r[0],r[1],r[2] ?? old?.[2],r[3] ?? old?.[3]]);
+        }
+        result.minute=[...minutes.values()].sort((a,b)=>a[0]-b[0]);
+        result.reference ||= wb.chart.reference;
+      }
+      wb.chart=result;
+      wb.chartError='';
+    } catch (error) {
+      if (!current()) return;
+      wb.chartError='分时刷新失败 · '+(error.message || '网络暂不可用')+
+        (wb.chart?' · 已保留上次分时':' · 稍后重试');
+    }
+    if (current()) paintTapeChart();
+  })();
+  wb.chartRequest={key,pending};
+  try { await pending; }
+  finally {
+    if (wb.chartRequest?.key===key) wb.chartRequest=null;
+    if (current() && wb.page==='sprite' && !document.hidden && spriteLive(wb.sprite) &&
+        !['收盘回看','离线回看','已结束监控'].includes(wb.sprite.phase)) {
+      clearTimeout(wb.chartTimer);
+      wb.chartTimer=setTimeout(refreshTapeChart,18000);
+    }
+  }
 }

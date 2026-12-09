@@ -8,7 +8,7 @@ import time
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from threading import Event, Lock, Thread
+from threading import Lock, Thread
 from urllib.parse import parse_qs, urlsplit
 
 import requests
@@ -20,6 +20,7 @@ from market_ladder.catalyst import manual as catalyst_manual, scheduler as catal
 from market_ladder.catalyst.personal import PersonalResearch
 from market_ladder.feeds.deepseek import DeepSeekError
 from market_ladder.catalyst.session import AFTER_CLOSE
+from market_ladder.core.fast_json import dumps_json_bytes
 from market_ladder.core.db import connect_sqlite, open_database
 from market_ladder.core.keychain import deepseek_keychain, ifind_keychain
 from market_ladder.workbench.ifind_session import IFindSession
@@ -32,11 +33,16 @@ from market_ladder.watch import holdings
 from market_ladder.workbench.operations import feishu_cards, file_sizes, system_health
 from market_ladder.paths import EXCLUDED_STOCKS, ROOT, WEB_DIR
 from market_ladder.workbench.details import (
-    completed_archive, merge_catalyst_detail, stock_detail_job, stock_detail_response, watch_stock_snapshot,
+    completed_archive, merge_catalyst_detail, minute_payload, stock_detail_job, stock_detail_response, watch_stock_snapshot,
 )
+from market_ladder.workbench.events import Channel, LiveView, StopEvent
 from market_ladder.workbench.refresh import ArchiveRefresh
 from market_ladder.workbench.renderer import render_page, render_session
-from market_ladder.workbench.series import ChartCache, chart_archives, series
+from market_ladder.workbench.response_cache import (
+    Packet, RadarMetadata, ResponseCache, accepts_gzip, install_versions, radar_version, session_version, signature,
+)
+from market_ladder.workbench.series import ChartCache, chart_requests, chart_result, series
+from market_ladder.sprite.resonance import INDEX
 from market_ladder.feeds.market import SHANGHAI, market_board
 from market_ladder.sprite.feishu import card, configuration, sending_enabled, signed, valid_webhook
 from market_ladder.watch.adjustments import CATALYST_ROLE, MANUAL_ROLE, adjust_watch_pool, lookup_watch_stocks, read_pool, watch_prices
@@ -49,9 +55,11 @@ LOG = logging.getLogger("workbench")
 
 
 def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False):
-    with closing(open_database(db_path)):
-        pass
-    charts = ChartCache()
+    with closing(open_database(db_path)) as db:
+        install_versions(db)
+    responses = ResponseCache()
+    radar_metadata = RadarMetadata()
+    charts = ChartCache(live_ttl=18)
     chart_lock = Lock()
     client = ThreadPoolExecutor(max_workers=2, thread_name_prefix="chart")
     details_worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="close-details")
@@ -61,7 +69,58 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
     webhook_lock = Lock()
     last_test = 0
     ifind = IFindSession(ifind_keychain())
-    stop_schedule = Event()
+    def sprite_state(raw):
+        state = dict(raw)
+        state["mode"] = "live" if auto_refresh else "preview"
+        state.pop("_liveMinutes", None)
+        excluded = read_excluded_codes(EXCLUDED_STOCKS)
+        state["rows"] = [row for row in state.get("rows", []) if row["symbol"][2:] not in excluded]
+        if "fresh" in state:
+            state["fresh"] = min(state["fresh"], len(state["rows"]))
+        state["events"] = [row for row in state.get("events", []) if row["symbol"][2:] not in excluded]
+        if state.get("auction"):
+            state["auction"] = {**state["auction"], "rows": [row for row in state["auction"]["rows"]
+                                if row["symbol"][2:] not in excluded]}
+        return state
+
+    last_raw = None
+
+    def sprite_frame(prior):
+        nonlocal last_raw
+        raw = view[0]
+        key = (id(raw), signature(EXCLUDED_STOCKS))
+        if raw is last_raw and key == prior:
+            return key, None
+        last_raw = raw
+        return key, dumps_json_bytes(sprite_state(raw))
+
+    def radar_data(db, day, timeline, seats_open):
+        result = radar_report(db, day, timeline=timeline)
+        result["seatsOpen"] = seats_open
+        return result
+
+    def radar_frame(prior):
+        now = dt.datetime.now(SHANGHAI)
+        day = now.date().isoformat()
+        seats_open = dt.time(9,25) <= now.time() < dt.time(15)
+        with closing(connect()) as db:
+            db.execute("BEGIN")
+            version = radar_version(db, day, False, seats_open, radar_metadata)
+            if version == prior:
+                return version, None
+            key = ("/limit-live", version)
+            with responses.gates[hash(key) % len(responses.gates)]:
+                packet = responses.get(key)
+                if packet is None:
+                    packet = Packet.make(dumps_json_bytes(radar_data(db, day, False, seats_open)), "application/json")
+                    responses.put(key, packet)
+            return version, packet.body
+
+    channels = {"sprite": Channel("sprite", sprite_frame, 1 if isinstance(view, LiveView) else .1),
+                "limit": Channel("limit", radar_frame, .3)}
+    if isinstance(view, LiveView):
+        view.notify = channels["sprite"].wake
+    stop_schedule = StopEvent(channels)
     personal = PersonalResearch(db_path,lambda: read_excluded_codes(EXCLUDED_STOCKS), credentials=deepseek_keychain())
     root = ROOT
     refresh = ArchiveRefresh(db_path, stop_schedule, details_worker, automatic=auto_refresh)
@@ -83,9 +142,61 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
             host = self.headers.get("Host")
             return host in {f"127.0.0.1:{self.server.server_port}", f"localhost:{self.server.server_port}"}
 
+        def send_packet(self, packet, compress):
+            headers = self.headers
+            zipped = compress and len(packet.body) > 4096 and accepts_gzip(headers.get("Accept-Encoding", ""))
+            if zipped:
+                packet = responses.compressed(packet)
+            tags = [tag.strip().removeprefix("W/") for tag in headers.get("If-None-Match", "").split(",")]
+            matched = packet.etag in tags or "*" in tags
+            self.send_response(304 if matched else 200)
+            self.send_header("ETag", packet.etag)
+            self.send_header("Cache-Control", "no-cache")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Referrer-Policy", "no-referrer")
+            if compress:
+                self.send_header("Vary", "Accept-Encoding")
+            if zipped:
+                self.send_header("Content-Encoding", "gzip")
+            if not matched:
+                self.send_header("Content-Type", packet.mime + "; charset=utf-8")
+                self.send_header("Content-Length", str(len(packet.body)))
+            self.end_headers()
+            if not matched:
+                self.wfile.write(packet.body)
+
+        def cached(self, key, build, *, db=None, mime=None, compress=False):
+            # Serialize concurrent cold builds, never hold a lock or a SQLite
+            # snapshot while flushing a response to a slow reader.
+            with responses.gates[hash(key) % len(responses.gates)]:
+                packet = responses.get(key)
+                if packet is None:
+                    value = build()
+                    if db:
+                        db.rollback()
+                    if value is None:
+                        return self.out({"error": "该交易日尚未归档"}, status=404)
+                    self.build_key = key
+                    # out() constructs the representation without writing it yet.
+                    try:
+                        packet = self.out(value, content_type=mime) if mime else self.out(value)
+                    finally:
+                        self.build_key = None
+                    if not isinstance(packet, Packet):
+                        return packet
+                elif db:
+                    db.rollback()
+            return self.send_packet(packet, compress)
+
         def out(self, payload, *, status=200, content_type=None):
             html = isinstance(payload, str)
-            body = (payload if html else json.dumps(payload, ensure_ascii=False, separators=(",", ":"))).encode()
+            body = payload.encode() if html else dumps_json_bytes(payload)
+            if key := getattr(self, "build_key", None):
+                packet = Packet.make(body, content_type or ("text/html" if html else "application/json"))
+                responses.put(key, packet)
+                return packet
+            if getattr(self, "command", "") in ("POST", "PUT", "DELETE") and 200 <= status < 300:
+                responses.mutated()
             self.send_response(status)
             self.send_header("Content-Type", (content_type or ("text/html" if html else "application/json")) + "; charset=utf-8")
             self.send_header("Content-Length", str(len(body)))
@@ -102,12 +213,16 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
             try:
                 if route.path == "/":
                     with closing(connect()) as db:
-                        return self.out(render_page(db, read_excluded_codes(EXCLUDED_STOCKS), service=True))
+                        db.execute("BEGIN")
+                        version = session_version(db, None, EXCLUDED_STOCKS, db_path.with_name("custom_clusters.local.json"), WEB_DIR)
+                        return self.cached(("/", responses.epoch, version), lambda: render_page(
+                            db, read_excluded_codes(EXCLUDED_STOCKS), service=True), db=db, compress=True)
                 if route.path in ("/assets/base.css", "/assets/panels.css", "/assets/extensions.js", "/assets/extensions.css", "/assets/holdings.js"):
                     name = route.path.rsplit("/", 1)[1]
                     css = name.endswith(".css")
                     file = WEB_DIR / ("styles" if css else "scripts") / name
-                    return self.out(file.read_text(encoding="utf-8"), content_type="text/css" if css else "text/javascript")
+                    return self.cached((file, signature(file)), lambda: file.read_text(encoding="utf-8"),
+                                       mime="text/css" if css else "text/javascript")
                 if route.path == "/holdings":
                     with closing(connect()) as db:
                         return self.out({"stocks":holdings.rows(db,dt.datetime.now(SHANGHAI).date().isoformat()),
@@ -153,23 +268,14 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                     except ValueError:
                         return self.out({"error": "请使用 YYYY-MM-DD 交易日"}, status=400)
                     with closing(connect()) as db:
-                        session = render_session(db, days[0], read_excluded_codes(EXCLUDED_STOCKS), include_details=False)
-                    if session is None:
-                        return self.out({"error": "该交易日尚未归档"}, status=404)
-                    return self.out(session)
+                        db.execute("BEGIN")
+                        version = session_version(db, days[0], EXCLUDED_STOCKS, db_path.with_name("custom_clusters.local.json"), WEB_DIR)
+                        return self.cached(("/session", responses.epoch, version), lambda: render_session(
+                            db, days[0], read_excluded_codes(EXCLUDED_STOCKS), include_details=False), db=db, compress=True)
+                if route.path in ("/events/sprite", "/events/limit"):
+                    return channels[route.path.rsplit("/",1)[1]].stream(self)
                 if route.path == "/state":
-                    state = dict(view[0])
-                    state["mode"] = "live" if auto_refresh else "preview"
-                    state.pop("_liveMinutes", None)
-                    excluded = read_excluded_codes(EXCLUDED_STOCKS)
-                    state["rows"] = [row for row in state.get("rows", []) if row["symbol"][2:] not in excluded]
-                    if "fresh" in state:
-                        state["fresh"] = min(state["fresh"], len(state["rows"]))
-                    state["events"] = [row for row in state.get("events", []) if row["symbol"][2:] not in excluded]
-                    if state.get("auction"):
-                        state["auction"] = {**state["auction"], "rows": [row for row in state["auction"]["rows"]
-                                            if row["symbol"][2:] not in excluded]}
-                    return self.out(state)
+                    return self.out(sprite_state(view[0]))
                 if route.path == "/health":
                     return self.out({"version": 13})
                 if route.path == "/attention":
@@ -189,13 +295,16 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                     except ValueError:
                         return self.out({"error":"交易日格式无效"},status=400)
                     with closing(connect()) as db:
-                        result = radar_report(db,day.isoformat(),timeline=params.get("timeline")==["1"])
+                        db.execute("BEGIN")
                         now = dt.datetime.now(SHANGHAI)
-                        result["seatsOpen"] = day==now.date() and dt.time(9,25)<=now.time()<dt.time(15)
-                        return self.out(result)
+                        seats_open = day == now.date() and dt.time(9,25) <= now.time() < dt.time(15)
+                        timeline = params.get("timeline") == ["1"]
+                        version = radar_version(db, day.isoformat(), timeline, seats_open, radar_metadata)
+                        return self.cached(("/limit-live", version), lambda: radar_data(
+                            db, day.isoformat(), timeline, seats_open), db=db)
                 if route.path == "/vendor/lightweight-charts.js":
                     file = WEB_DIR / "vendor/lightweight-charts.js"
-                    return self.out(file.read_text(encoding="utf-8"), content_type="text/javascript")
+                    return self.cached((file, signature(file)), lambda: file.read_text(encoding="utf-8"), mime="text/javascript")
                 if route.path == "/settings":
                     return self.out(settings())
                 if route.path == "/refresh-status":
@@ -247,17 +356,25 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                 if route.path == "/series":
                     params = parse_qs(route.query)
                     symbol, day = params.get("symbol", [""])[0], params.get("day", [""])[0]
-                    if not market_board(symbol) or day != view[0].get("day"):
+                    if not market_board(symbol) or symbol[2:] in read_excluded_codes(EXCLUDED_STOCKS):
+                        return self.out({"error": "无该股票分时"}, status=404)
+                    try:
+                        if dt.date.fromisoformat(day).isoformat() != day:
+                            raise ValueError
+                    except ValueError:
+                        return self.out({"error": "交易日格式无效"}, status=400)
+                    frame, now = view[0], dt.datetime.now(SHANGHAI)
+                    if day not in (now.date().isoformat(), frame.get("day")):
                         return self.out({"error": "无该交易日的分时"}, status=404)
+                    futures = chart_requests(charts, chart_lock, client, (symbol, INDEX), day, now)
+                    deadline = time.monotonic() + 2.5
+                    stock, index = [chart_result(f, deadline) for f in futures]
+                    partial = frame.get("_liveMinutes", {}).get(symbol) if frame.get("day") == day else None
                     with closing(connect()) as db:
-                        pool = read_pool(db, read_excluded_codes(EXCLUDED_STOCKS), target=day)
-                        pool = radar_seats.extend_pool(db,pool,day,read_excluded_codes(EXCLUDED_STOCKS))
-                        if not pool or not any(row["symbol"] == symbol for row in pool["stocks"]):
-                            return self.out({"error": "股票不在该日观察池"}, status=404)
-                        archives = chart_archives(charts, chart_lock, client, symbol, day)
-                        frame = view[0]
-                        partial = frame.get("_liveMinutes", {}).get(symbol) if frame.get("day") == day else None
-                        return self.out(series(db, day, symbol, *archives, live_minute=partial))
+                        result = series(db, day, symbol, stock.get("minute", ()), index.get("minute", ()),
+                                        now=now.timestamp(), live_minute=partial)
+                    result.update(reference=stock.get("reference"), upper=stock.get("upper"))
+                    return self.out(result)
                 if route.path in ("/stock-detail", "/detail"):
                     params = parse_qs(route.query)
                     symbol, requested = params.get("symbol", [""])[0], params.get("day", [""])[0]
@@ -271,6 +388,19 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                     context = params.get("context", [""])[0]
                     now = dt.datetime.now(SHANGHAI)
                     today = now.date().isoformat()
+                    frame = view[0] if view[0].get("day") == today else {}
+                    partial = frame.get("_liveMinutes", {}).get(symbol)
+                    live_row = next((r for r in frame.get("rows", ()) if r.get("symbol") == symbol), {})
+                    live_upper = (live_row.get("quote") or {}).get("upper")
+                    if params.get("minutes") == ["1"]:
+                        if requested != now.date() or now.time() < dt.time(9, 30):
+                            return self.out({"error": "实时分时日期无效"}, status=400)
+                        future, = chart_requests(charts, chart_lock, client, (symbol,), today, now)
+                        remote = chart_result(future, time.monotonic() + 2.5)
+                        with closing(connect()) as db:
+                            result = minute_payload(db, symbol, today, now, realtime=True, remote=remote,
+                                                    partial=partial, upper=live_upper)
+                        return self.out(result)
                     with closing(connect()) as db:
                         day, session = completed_archive(db, requested, now)
                         payload = archived_detail(db, day, symbol)
@@ -284,6 +414,15 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                             pool = None
                         watched = next((stock for stock in (pool or {}).get("stocks", ()) if stock["symbol"] == symbol), None)
                         snapshot = watch_stock_snapshot(db, watched or {"symbol": symbol}, session, excluded)
+                    requested_day = requested.isoformat()
+                    realtime = (requested_day == today and now.time() >= dt.time(9, 30)
+                                and (now.time() < dt.time(15) or day != today or not session))
+                    minute_day = requested_day if requested_day <= today else day
+                    minute_future = None
+                    if realtime or (now.time() >= dt.time(9, 30) or minute_day != today) and (
+                            minute_day != day or not payload.get("intraday")):
+                        minute_future, = chart_requests(charts, chart_lock, client, (symbol,), minute_day, now)
+                    deadline = time.monotonic() + 2.5
                     expects_close = archived_quote(session, symbol)
                     wants_chart = chart_missing(payload, day if expects_close else None)
                     wants_feeds = any(payload.get(key) is None or payload.get("sourceStatus", {}).get(key) == "unavailable"
@@ -298,12 +437,11 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                             payload = archived_detail(db, day, symbol) or payload
                         payload = merge_catalyst_detail(payload, fetched)
                         chart_pending = wants_chart and not future.done()
-                    watching = bool(watched and requested == now.date() and dt.time(9, 30) <= now.time() < dt.time(15))
-                    frame = view[0]
-                    partial = frame.get("_liveMinutes", {}).get(symbol) if frame.get("day") == today else None
+                    remote = chart_result(minute_future, deadline)
                     with closing(connect()) as db:
                         result = stock_detail_response(db, symbol, day, merge_catalyst_detail(payload, {}, candidate),
-                            snapshot, requested=requested.isoformat(), now=now, watching=watching, partial=partial)
+                            snapshot, requested=requested.isoformat(), now=now, realtime=realtime, partial=partial if realtime else None,
+                            remote=remote, live_upper=live_upper)
                         result["chartPending"] = chart_pending
                         return self.out(result)
                 if route.path == "/seat":
@@ -500,7 +638,13 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
             pass
 
     server = ThreadingHTTPServer(("127.0.0.1", port), Handler)
-    Thread(target=server.serve_forever, daemon=True).start()
+    server.daemon_threads = True
+    close_transport = server.server_close
+    def close_server():
+        stop_schedule.set()
+        close_transport()
+    server.server_close = close_server
+    Thread(target=server.serve_forever, kwargs={"poll_interval": .05}, daemon=True).start()
     server.chart_executor = client
     server.details_executor = details_worker
     server.demand_executor = demand_worker

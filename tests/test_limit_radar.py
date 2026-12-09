@@ -338,6 +338,7 @@ class RadarTests(unittest.TestCase):
                 timing = Mock(time=lambda:wall[0],monotonic=lambda:wall[0])
                 source = Mock(until=0)
                 books = Mock(tencent_next={})
+                books.status.return_value = {"active": "legacy"}
                 books.batch.side_effect = [[quote(t-1)],[quote(t,hit=False)]]
                 pool = Mock()
                 pool.__enter__ = Mock(return_value=pool)
@@ -364,7 +365,7 @@ class RadarTests(unittest.TestCase):
         from market_ladder.limit import runner
         for timeout in (False, True):
             with self.subTest(timeout=timeout):
-                instants = iter(at(t) for t in ("14:59:59","15:00:00","15:03:59","15:04:00"))
+                instants = iter(at(t) for t in ("14:59:59","15:00:00","15:03:59","15:05:00","15:05:01"))
                 wall = at("14:59:59")
                 def now(tz):
                     nonlocal wall
@@ -379,6 +380,7 @@ class RadarTests(unittest.TestCase):
                         raise requests.Timeout()
 
                 books = Mock(tencent_next={})
+                books.status.return_value = {"active": "eltdx", "node": "test-node"}
                 books.batch.side_effect = lambda symbols,day: [quote(wall)]
                 dates = Mock(wraps=dt.datetime)
                 dates.now.side_effect = now
@@ -386,7 +388,7 @@ class RadarTests(unittest.TestCase):
                       patch.object(runner,"time",Mock(time=lambda:wall,monotonic=lambda:wall)),
                       patch.object(runner,"context",return_value=({S:"测试"},[],{},"回放",True,{})),
                       patch.object(runner,"read_excluded_codes",return_value=set()),
-                      patch.object(runner,"EastPools",return_value=Mock(until=at("15:05:00"))),
+                      patch.object(runner,"EastPools",return_value=Mock(until=at("15:06:00"))),
                       patch.object(runner,"MarketBooks",return_value=books),
                       patch.object(runner,"ScanRing") as ring,
                       patch.object(runner,"sample_close_heat",side_effect=sample) as sampled):
@@ -395,9 +397,10 @@ class RadarTests(unittest.TestCase):
                     run_day(Path(":memory:"),self.db,DAY)
                 sampled.assert_called_once_with(self.db,STAMP)
                 self.assertEqual(sampled_at,[at("15:00:00")])
-                self.assertEqual(books.batch.call_count,2)
+                self.assertEqual(books.batch.call_count,3)
                 frame=report(self.db,STAMP)
-                self.assertEqual((frame["status"],frame["updated"]),("收盘核验",at("15:03:59")))
+                self.assertEqual((frame["status"],frame["updated"]),("收盘核验",at("15:05:00")))
+                self.assertEqual(frame["quoteEngine"], books.status.return_value)
 
     def test_east_first_seal_without_future_leak_and_close_conflict(self):
         r=radar()
@@ -437,13 +440,24 @@ class RadarTests(unittest.TestCase):
         t=at("09:25:05")
         row={"name":"测试","stamp":"20261204092505","previous":10,"close":12,"open":12,"high":12,"upper":12,
              "bid":12,"ask":0,"bidLots":100,"amount":100000}
-        self.assertEqual(book("sh688001",row,DAY,t,"腾讯")["fund"],1200)
+        self.assertEqual(book("sh688001",row,DAY,t,"腾讯")["fund"],120000)
         self.assertEqual(book("sz300001",row,DAY,t,"腾讯")["fund"],120000)
         late={**row,"stamp":"20261204153934"}
         self.assertIsNotNone(book("sh688001",late,DAY,at("15:40:00"),"腾讯"))
         self.assertIsNone(book("sh688001",late,DAY,t,"腾讯"))
         for update in ({"stamp":"20261203092505"},{"amount":0},{"name":"*ST测试"},{"upper":13}):
             self.assertIsNone(book("sh688001",{**row,**update},DAY,t,"腾讯"))
+
+    def test_star_bid_lots_are_independent_of_cumulative_volume_units(self):
+        price = 111.52
+        row = dict(name="海天瑞声", stamp="20261204140000", previous=92.93, close=price,
+                   high=price, low=100, upper=price, bid=price, ask=0, bidLots=7535, amount=630_000_000)
+        for source, volume in (("腾讯", 6_000_000), ("通达信", 60_000)):
+            with self.subTest(source=source):
+                result = book("sh688787", {**row, "lots": volume}, DAY, at("14:00:00"), source)
+                self.assertTrue(result["book"])
+                self.assertEqual(result["fund"], 84_030_320)
+                self.assertEqual(result["vwap"], 105)
 
     def test_close_pool_deadline_and_retry_after(self):
         provider=EastPools(); self.addCleanup(provider.http.close)

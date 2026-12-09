@@ -71,7 +71,7 @@ class WatchBatchTests(unittest.TestCase):
         self.assertEqual(feed.http.get.call_count,2)
         self.assertEqual(feed.suspend_until,100)
 
-    def test_tdx_failure_is_isolated_and_index_is_inside_the_first_batch(self):
+    def test_tdx_failure_is_isolated_and_index_has_its_own_tencent_request(self):
         stocks = watchlist(175)
         tdx = Mock()
         seen = []
@@ -88,12 +88,16 @@ class WatchBatchTests(unittest.TestCase):
         tdx.quotes.side_effect = quotes
         feed = live.QuotesFeed(stocks,tdx)
         self.addCleanup(feed.close)
-        with patch.object(live.time,"time",return_value=STAMP), patch.object(feed,"tencent",return_value={}):
+        feed.index_http.get = Mock(return_value=response(live.INDEX))
+        with patch.object(live.time,"time",return_value=STAMP), patch.object(feed,"tencent",return_value={}), \
+                patch.object(live, "quote_records", side_effect=source_rows):
             quotes = feed.poll()
-        self.assertEqual([len(group) for group in seen],[80,79,17])
-        self.assertIn(live.INDEX[2:],seen[0])
-        self.assertEqual(len(quotes),96)
+        self.assertEqual([len(group) for group in seen],[80,80,15])
+        self.assertFalse(any(live.INDEX[2:] in batch for batch in seen))
+        self.assertEqual(len(quotes),95)
         self.assertIsNotNone(feed.index)
+        self.assertEqual(feed.index.source,"腾讯")
+        self.assertEqual(feed.index_http.get.call_args.args, (live.QQUOTE + live.INDEX,))
         self.assertEqual(feed.tdx_errors,0)
         tdx.close.assert_not_called()
 
@@ -103,7 +107,7 @@ class WatchBatchTests(unittest.TestCase):
         self.addCleanup(feed.close)
         feed.http.get = Mock(side_effect=lambda url,**_: response(url.removeprefix(live.QQUOTE)))
         with patch.object(live.time,"time",side_effect=[STAMP,STAMP+.5,STAMP+1,STAMP+2]), \
-                patch.object(live, "quote_records", side_effect=source_rows):
+                patch.object(live, "quote_records", side_effect=source_rows), patch.object(feed, "tencent_index", return_value=None):
             found = {quote.symbol:quote for quote in feed.poll()}
         self.assertEqual(len(found),100)
         self.assertEqual(found[stocks[0]["symbol"]].sample_time,STAMP+.5)

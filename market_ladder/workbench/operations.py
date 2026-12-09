@@ -113,9 +113,11 @@ def file_sizes(path):
 def system_health(db, path, live, ifind, ds_connected, scheduled, now):
     day = now.date().isoformat()
     record = db.execute("""SELECT day,json_extract(payload,'$.updated'),json_extract(payload,'$.status'),
-        json_extract(payload,'$.sources.books'),json_extract(payload,'$.poolCooldown')
+        json_extract(payload,'$.sources.books'),json_extract(payload,'$.poolCooldown'),
+        json_extract(payload,'$.quoteEngine.active'),json_extract(payload,'$.quoteEngine.node'),
+        json_extract(payload,'$.quoteEngine.retryIn')
         FROM limit_radar_day ORDER BY day DESC LIMIT 1""").fetchone()
-    radar = dict(zip(("day","updated","status","source","cooldown"),record or (None,)*5))
+    radar = dict(zip(("day","updated","status","source","cooldown","engine","node","retryIn"),record or (None,)*8))
     group,_ = group_log(path,day,linked_settings(path))
     primary = configuration(path)[0]
     upcoming = db.execute("SELECT MIN(target_day) FROM observation_pool WHERE target_day>?", (day,)).fetchone()[0]

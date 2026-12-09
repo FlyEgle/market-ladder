@@ -7,10 +7,12 @@ from unittest.mock import patch
 from market_ladder.core.db import open_database
 from market_ladder.core.models import Bar
 from market_ladder.core.time_utils import SHANGHAI
+from market_ladder.feeds import history as minute_feed
 from market_ladder.review import details
 from market_ladder.review.details import fast_adjusted, save_stock_detail, tencent_adjusted
 from market_ladder.sprite.store import write_bars
-from market_ladder.workbench.details import completed_archive, stock_detail_response, watch_stock_snapshot
+from market_ladder.workbench.series import series
+from market_ladder.workbench.details import completed_archive, local_minutes, stock_detail_response, watch_stock_snapshot
 
 
 class StockDetailTests(unittest.TestCase):
@@ -70,7 +72,7 @@ class StockDetailTests(unittest.TestCase):
         result = stock_detail_response(self.db, self.symbol, self.prior, {}, {},
                                        requested=self.today, now=self.now)
         self.assertEqual((result["detailDay"], result["chartDay"], result["intradayDay"], result["intraday"]),
-                         (self.prior, old, old, saved["intraday"]))
+                         (self.prior, old, self.today, []))
 
     def test_live_minutes_override_only_on_the_requested_watch_session(self):
         fresh = {"stamp": self.now.timestamp(), "slot": 601, "price": 25, "vwap": 24.8, "amount": 50_000}
@@ -80,12 +82,46 @@ class StockDetailTests(unittest.TestCase):
             write_bars(self.db, self.symbol, 1, bars)
         payload = {"intraday": [["0931", 23, None, 100_000]]}
         live = stock_detail_response(self.db, self.symbol, self.prior, payload, {},
-                                     requested=self.today, now=self.now, watching=True, partial=fresh)
+                                     requested=self.today, now=self.now, realtime=True, partial=fresh)
         self.assertEqual((live["intradayDay"], live["intradaySource"]), (self.today, "短线精灵分时"))
         self.assertEqual(live["intraday"], [["1000", 24.5, None, 100_000], ["1001", 25, 24.8, 50_000]])
         historical = stock_detail_response(self.db, self.symbol, self.prior, payload, {},
                                            requested=self.prior, now=self.now)
         self.assertEqual((historical["intradayDay"], historical["intraday"]), (self.prior, payload["intraday"]))
+
+    def test_minute_union_uses_each_cash_increment_once_and_does_not_bridge_gaps(self):
+        now = self.now.replace(hour=14, minute=48)
+        cash_ticks = [("10:00:58",100), ("10:01:12",110), ("10:01:57",140),
+                      ("10:02:57",230), ("10:03:57",270), ("10:06:58",420)]
+        with self.db:
+            for stamp,amount in cash_ticks:
+                observed = dt.datetime.fromisoformat(self.today+"T"+stamp).replace(tzinfo=SHANGHAI)
+                self.db.execute("""INSERT INTO sprite_ticks(day,symbol,stamp,source,price,amount,shares,upper)
+                                  VALUES(?,?,?,?,?,?,?,?)""",
+                                (self.today, self.symbol, observed.timestamp(),"通达信",10,amount,amount/10,11))
+            write_bars(self.db,self.symbol,1,[(self.today,Bar(603,10,10,10,10,90,9,"通达信1分K"))])
+        remote = [["1000",10,10,17], ["1001",10,10,49], ["1005",10,10,80]]
+        points = local_minutes(self.db,self.symbol,self.today,now=now.timestamp(),remote=remote)
+        self.assertEqual([(r[0],r[3]) for r in points],
+                         [("1000",17),("1001",49),("1002",40),("1003",90),("1004",40),("1005",80),("1007",None)])
+        rows = series(self.db,self.today,self.symbol,remote,now=now.timestamp())["minute"]
+        self.assertEqual([r[3] for r in rows],[r[3] for r in points])
+
+    def test_tencent_only_attaches_same_day_quote_to_minute_data(self):
+        day = dt.date.fromisoformat(self.prior)
+        quote = [""] * 48
+        quote[2], quote[4], quote[30], quote[37], quote[47] = self.symbol[2:], "24", "20261203150500", "99", "26.40"
+        result = {"data":{self.symbol:{"qt":{self.symbol:quote},
+                  "data":[{"date":"20261203","data":["0931 24.10 100 241000","0932 24.20 200 483000"]}]}}}
+        with patch.object(minute_feed, "http_json", return_value=result):
+            captured = minute_feed.intraday(self.symbol, day, include_quote=True)
+            self.assertEqual((captured["upper"],captured["reference"],captured["amount"]), (26.4,24,990000))
+            self.assertEqual(captured["minute"], minute_feed.intraday(self.symbol, day))
+            self.assertEqual(captured["minute"][-1][3],242000)
+            quote[30] = "20261204150500"
+            self.assertEqual(minute_feed.intraday(self.symbol, day, include_quote=True), {"minute":captured["minute"]})
+            with self.assertRaises(ValueError):
+                minute_feed.intraday(self.symbol, dt.date(2026,12,2), include_quote=True)
 
     def test_tencent_adjusted_preview_requires_qfq_and_excludes_future_partial_month(self):
         def response(url, params, referer):

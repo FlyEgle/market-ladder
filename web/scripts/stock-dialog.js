@@ -18,6 +18,14 @@ function metricNumber(value, unit='') {
 function openStockDetail(stock, data, day, feed = 'notices', initialPeriod = 'intraday', context = '') {
   clearTimeout(chartState.detailTimer);
   chartState.detailVersion++;
+  clearTimeout(chartState.minuteTimer);
+  stock = {...stock};
+  data = {...data};
+  if (served && data.intradayDay && data.intradayDay !== day) {
+    delete data.intraday;
+    delete data.intradayUpper;
+    delete data.intradayDay;
+  }
   stopChartDrag();
   Object.assign(chartState, {stock, data, day, detailContext:context, period:initialPeriod, feed, pointer:null,
     ranges:{}, averages:{}, hiddenAverages:new Set(), detailLoading:served && Boolean(day)});
@@ -31,12 +39,17 @@ function openStockDetail(stock, data, day, feed = 'notices', initialPeriod = 'in
   if (served && day) updateStockDetail(stock, day);
 }
 
+function minuteCaption() {
+  const {data, day} = chartState;
+  return (data.intradayLive ? '今日盘中实时分时' : '历史归档分时') + '（' + (data.intradayDay || day) + '）';
+}
+
 function showStockFacts() {
   const {stock, data} = chartState;
   $('detail-title').textContent = stock.name || stock.code;
   const day = data.detailDay || stock.snapshotDay;
   $('detail-meta').textContent = [stock.code, stock.market, stock.industry && cleanIndustry(stock.industry),
-    day ? day + ' 行情归档' : ''].filter(Boolean).join(' · ');
+    day ? day + ' 行情归档' : '', data.intradayDay ? minuteCaption() : ''].filter(Boolean).join(' · ');
   $('detail-quote').innerHTML = '<b>' + esc(price(stock.close)) + '</b><span>' + esc(pct(stock.change)) + '</span>';
   const m = data.metrics || {};
   const concepts = (stock.groups || []).filter(key => key.startsWith('concept:')).map(key => key.substring(8));
@@ -44,7 +57,7 @@ function showStockFacts() {
     (day ? '暂无概念归档' : '—');
   const lhb = stock.lhb?.listed ? lhbLabel(stock.lhb) : stock.lhbKnown ? '未上榜' : day ? '待核验' : '—';
   const metrics = [
-    ['换手率', metricNumber(stock.turnover ?? m.turnover, '%')], ['收盘成交额', money(stock.amount)],
+    ['换手率', metricNumber(stock.turnover ?? m.turnover, '%')], [data.intradayLive ? '成交额' : '收盘成交额', money(stock.amount)],
     ['流通市值', money(stock.floatCap)], ['行业', cleanIndustry(stock.industry)],
     ['概念', conceptNames], ['龙虎榜', lhb],
   ];
@@ -65,6 +78,7 @@ function showStockFacts() {
 async function updateStockDetail(stock, day, attempt = 0) {
   if (!stock || !day || chartState.stock !== stock || !stockDialog.open) return;
   clearTimeout(chartState.detailTimer);
+  clearTimeout(chartState.minuteTimer);
   const version = ++chartState.detailVersion;
   const status = $('detail-refresh-status');
   let failed = false;
@@ -80,8 +94,25 @@ async function updateStockDetail(stock, day, attempt = 0) {
       const changedKline = ['adjustment','movingAverages'].some(key=>key in data &&
         JSON.stringify(chartState.data[key])!==JSON.stringify(data[key])) ||
         ('day' in data && JSON.stringify(chartState.data.day?.at(-1)) !== JSON.stringify(data.day?.at(-1)));
+      if (data.intradayLive && !data.intraday?.length && chartState.data.intradayDay === day && chartState.data.intraday?.length) {
+        data.intraday = chartState.data.intraday;
+        data.intradayUpper ??= chartState.data.intradayUpper;
+        data.intradaySource = '上次成功读取的今日分时';
+      }
       chartState.data = {...chartState.data, ...data};
-      if (data.stock) Object.assign(stock,data.stock);
+      if (data.stock) {
+        const entry = {...stock};
+        if (data.intradayLive && !['radar','sprite'].includes(chartState.detailContext))
+          for (const key of ['close','change','upper','previous','amount']) delete stock[key];
+        Object.assign(stock, data.stock);
+        if (chartState.detailContext === 'radar') {
+          for (const key of ['upper','close','change','amount','sealAmount','streak','openTimes','firstSeal']) {
+            if (entry[key] != null) stock[key] = entry[key];
+          }
+        }
+      }
+      if (data.intradayLive && !data.intradayUpper && ['radar','sprite'].includes(chartState.detailContext))
+        chartState.data.intradayUpper = stock.upper;
       if (data.stock || data.metrics) showStockFacts();
       if (changedKline) chartState.averages = {};
       showMarketChart();
@@ -91,6 +122,7 @@ async function updateStockDetail(stock, day, attempt = 0) {
     failed = true;
   }
   if (version !== chartState.detailVersion || !stockDialog.open) return;
+  if (chartState.data.intradayRefresh) scheduleMinuteRefresh(stock, day, version);
   const needsRetry = failed || chartState.data.chartPending || chartState.data.adjustment !== '2' || !chartState.data.day?.length ||
     (['watch','catalyst','sprite'].includes(chartState.detailContext) &&
       (!Array.isArray(chartState.data.announcements) || !Array.isArray(chartState.data.news)));
@@ -101,6 +133,34 @@ async function updateStockDetail(stock, day, attempt = 0) {
     chartState.detailLoading = false;
     showMarketChart();
   }
+}
+function scheduleMinuteRefresh(stock, day, version) {
+  const current = () => version === chartState.detailVersion && stockDialog.open;
+  chartState.minuteTimer = setTimeout(async () => {
+    if (!current()) return;
+    if (!document.hidden) {
+      const note = $('detail-refresh-status');
+      try {
+        const params = new URLSearchParams({symbol:stock.symbol, day, minutes:'1'});
+        const response = await fetch('/stock-detail?' + params, {signal:AbortSignal.timeout(15000)});
+        if (!current()) return;
+        if (response.status === 400 || response.status === 404) chartState.data.intradayRefresh = false;
+        if (!response.ok) throw Error();
+        const result = await response.json();
+        if (!current() || result.intradayDay !== day) return;
+        chartState.data.intradayRefresh = result.intradayRefresh;
+        if (!result.intraday?.length) throw Error();
+        if (result.intradayUpper == null) delete result.intradayUpper;
+        Object.assign(chartState.data,result);
+        if (chartState.period === 'intraday') showMarketChart();
+        if (note.textContent.startsWith('分时刷新失败')) note.textContent = '';
+      } catch {
+        if (current()) note.textContent = chartState.data.intraday?.length ?
+          '分时刷新失败 · 已保留上次分时' : '今日分时暂缺';
+      }
+    }
+    if (current() && chartState.data.intradayRefresh) scheduleMinuteRefresh(stock, day, version);
+  }, 18000);
 }
 $('detail-refresh').addEventListener('click', () => updateStockDetail(chartState.stock, chartState.day));
 

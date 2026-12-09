@@ -153,14 +153,19 @@ function renderFilters() {
 }
 
 function detail(symbol, feed, session = selected(), initialPeriod = 'intraday') {
+  if (state.limitLive && typeof liveLimits!=='undefined' && liveLimits?.date && session===liveLimits) {
+    openRadarStock(symbol,null,feed,initialPeriod);
+    return true;
+  }
   const archived = session?.stocks.find(item => item.symbol === symbol) ||
     (session?.broken || session?.limitRadar?.broken || []).find(item => item.symbol === symbol);
   const watched = session?.observation?.stocks.find(item => item.symbol === symbol);
   const listed = session?.seatBoard?.find(item => item.symbol === symbol);
+  const currentPool = served && watched && typeof wb!=='undefined' && wb.page==='watch' && session.date===data[0]?.date;
   if (archived || watched || listed) openStockDetail({...listed, ...watched, ...archived,
     code:symbol.slice(2), lhb:listed?.lhb || archived?.lhb || watched?.lhb,
     groups: [...new Set([...(archived?.groups || []), ...(watched?.tags || []).map(tag => tag.sector)])]},
-    session.details?.[symbol] || {}, watched && typeof wb!=='undefined' && wb.page==='watch' ?
+    {...session.details?.[symbol],intradayDay:session.date}, currentPool ?
       session.observation.targetDate || session.date : session.date, feed, initialPeriod, watched ? "watch" : "");
   return Boolean(archived || watched || listed);
 }

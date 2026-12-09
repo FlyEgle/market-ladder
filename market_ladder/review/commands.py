@@ -4,9 +4,12 @@ import argparse
 import datetime as dt
 import json
 import logging
+import socket
 import sqlite3
 from contextlib import closing, nullcontext, suppress
 from pathlib import Path
+
+import requests
 
 from market_ladder.core.retention import decode_archive
 from market_ladder.core.db import open_database
@@ -89,6 +92,17 @@ def main(argv):
     except (ArchiveDeferred, NonTradingDay) as error:
         report_refresh(args, str(error), reason="archive_busy" if isinstance(error, ArchiveBusy) else None)
         raise
+    except (ConnectionError, TimeoutError, socket.gaierror, requests.ConnectionError, requests.Timeout, requests.HTTPError) as error:
+        if args.command != "refresh":
+            raise
+        message = f"归档上游连接暂不可用 · {type(error).__name__} · {error}"
+        report_refresh(args, message, reason="upstream")
+        raise ArchiveDeferred(message) from error
+    except RuntimeError as error:
+        if args.command != "refresh" or not str(error).startswith(("BaoStock 登录失败", "BaoStock 1000200")):
+            raise
+        report_refresh(args, str(error), reason="upstream")
+        raise ArchiveDeferred(str(error)) from error
 
 
 def run_command(args, excluded_codes):

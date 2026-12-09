@@ -27,6 +27,7 @@ from market_ladder.review.attention import sample_close_heat
 from market_ladder.watch.adjustments import read_pool
 
 LOG = logging.getLogger("limit-radar")
+CLOSE_END = dt.time(15, 5, 1)  # Include the entire 15:05:00 exchange second.
 
 
 def phase(now):
@@ -37,7 +38,7 @@ def phase(now):
         return "trade"
     if dt.time(14,57)<=t<dt.time(15):
         return "closing_auction"
-    if dt.time(15)<=t<dt.time(15,4):
+    if dt.time(15)<=t<CLOSE_END:
         return "close"
     return "idle"
 
@@ -92,7 +93,8 @@ def run_day(path,db,day,*,parent=None,close_only=False):
         received = max([*radar.polled.values(), *(q["received"] for q in radar.quotes.values())])
         frame = radar.snapshot(received)
         frame.update(ready=True, started=start, closePools=close_pools,
-                     sources={"universe":note,"books":last_source or "等待盘口"},
+                     sources={"universe":note,"books":last_source or (old.get("sources",{}).get("books") if close_only else None) or "等待盘口"},
+                     quoteEngine=old.get("quoteEngine") if close_only else books.status(),
                      status=("盘后补录" if close_only and old.get("status") in (None,"盘后补录") else "收盘核验" if mode=="close" else "盘中采集"),
                      poolCooldown=max(0,round(source.until-time.monotonic())))
         if close_only and completed_pull:
@@ -108,7 +110,7 @@ def run_day(path,db,day,*,parent=None,close_only=False):
         try:
             while not parent or os.getppid()==parent:
                 now = dt.datetime.now(SHANGHAI)
-                if now.date()!=day or (not close_only and now.time()>=dt.time(15,4)):
+                if now.date()!=day or (not close_only and now.time()>=CLOSE_END):
                     break
                 mode = phase(now)
                 if mode == "close" and not heat_sampled:
@@ -190,10 +192,9 @@ def run_day(path,db,day,*,parent=None,close_only=False):
                     return
                 time.sleep(.035 if batch else .12)
         finally:
-            with suppress(Exception):
-                if books.feed.tdx:
-                    books.feed.tdx.close()
-            books.feed.http.close()
+            books.stop.set()
+            executor.shutdown(wait=True, cancel_futures=True)
+            books.feed.close()
             source.http.close()
 
 
@@ -222,7 +223,7 @@ def supervise(path,stop):
     try:
         while not stop.is_set():
             now=dt.datetime.now(SHANGHAI)
-            window = now.weekday()<5 and dt.time(9,18)<=now.time()<dt.time(15,4)
+            window = now.weekday()<5 and dt.time(9,18)<=now.time()<CLOSE_END
             if proc is not None:
                 status = proc.poll()
                 if status is not None:
