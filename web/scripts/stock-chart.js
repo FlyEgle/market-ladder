@@ -107,7 +107,7 @@ function showMarketChart() {
     period === 'intraday' && chartState.data.intradayLive ? '今日分时暂缺' : '该交易日的' + ({intraday:'分时',day:'日 K ',week:'周 K ',year:'年 K '}[period]) + '数据暂缺。';
   $('chart-note').textContent = period === 'intraday' && chartState.detailLoading && !points.length ? '' : period === 'intraday' ?
     [minuteCaption(), chartState.data.intradayLive && chartState.data.intradaySource,
-      '蓝线价格 · 金线均价（可核验时） · 下图为每分钟成交额'].filter(Boolean).join(' · ') :
+      '价格线 · 金线均价（可核验时） · 下图为每分钟成交额'].filter(Boolean).join(' · ') :
     '滚轮缩放 · 左右拖拽 · ' + adjustmentSource +
     ' · 均线按当前 K 线周期计算' +
     (chartDay ? ' · 截至 ' + chartDay : '');
@@ -182,12 +182,27 @@ function paintMarketChart() {
 
   const theme = getComputedStyle(document.documentElement);
   const color = key => theme.getPropertyValue(key).trim();
-  const gridColor = color('--line'), labelColor = color('--quiet');
+  const gridColor = color('--grid'), labelColor = color('--quiet');
   const prices = {gain:color('--red'), loss:color('--green'), line:color('--tape-price'), average:color('--tape-vwap')};
-  ctx.font = '11px system-ui, sans-serif';
+  const cardColor = color('--card');
+  ctx.font = '11px ' + theme.fontFamily;
   ctx.lineWidth = 1;
   ctx.textAlign = 'right';
   ctx.textBaseline = 'middle';
+  if (intraday) {
+    const wash = ctx.createLinearGradient(0,top,0,priceBottom);
+    if (wash) {
+      wash.addColorStop(0,color('--tape-area-top'));
+      wash.addColorStop(1,color('--tape-area-bot'));
+      ctx.fillStyle = wash;
+      ctx.beginPath();
+      ctx.moveTo(getX(rows[0],0),priceBottom);
+      rows.forEach((row,i) => ctx.lineTo(getX(row,i),y(row[1])));
+      ctx.lineTo(getX(rows.at(-1),rows.length-1),priceBottom);
+      ctx.closePath();
+      ctx.fill();
+    }
+  }
   for (let i=0;i<5;i++) {
     const grid = top+(priceBottom-top)*i/4;
     const tick = topPrice-(topPrice-bottom)*i/4;
@@ -225,10 +240,13 @@ function paintMarketChart() {
       ctx.fillRect(x-volumeWidth/2,volumeBottom-vHeight(amount),volumeWidth,vHeight(amount));
     }
     if (!intraday) {
-      ctx.strokeStyle = candleColor; ctx.fillStyle = candleColor;
+      ctx.strokeStyle = candleColor;
+      ctx.fillStyle = up ? cardColor : prices.loss;
       ctx.beginPath(); ctx.moveTo(x,y(row[2])); ctx.lineTo(x,y(row[3])); ctx.stroke();
       const o = y(row[1]), c = y(row[4]);
-      ctx.fillRect(x-candleWidth/2,Math.min(o,c),candleWidth,Math.max(1.2,Math.abs(o-c)));
+      const bodyX = x-candleWidth/2, bodyY = Math.min(o,c), bodyHeight = Math.max(1.2,Math.abs(o-c));
+      ctx.fillRect(bodyX,bodyY,candleWidth,bodyHeight);
+      if (up) ctx.strokeRect(bodyX,bodyY,candleWidth,bodyHeight);
     }
   });
   if (intraday) {

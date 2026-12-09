@@ -2,7 +2,7 @@ const researchChart = {api:null, series:null, period:'day', session:null};
 function chartPalette() {
   const style=getComputedStyle(document.documentElement);
   const get=key=>style.getPropertyValue(key).trim();
-  return {card:get('--card'),quiet:get('--quiet'),line:get('--line'),red:get('--red'),price:get('--tape-price'),
+  return {fontFamily:style.fontFamily,card:get('--card'),quiet:get('--quiet'),line:get('--line'),grid:get('--grid'),red:get('--red'),price:get('--tape-price'),
     vwap:get('--tape-vwap'),median:get('--tape-median'),index:get('--tape-index'),
     volumeUp:get('--chart-volume-up'),volumeDown:get('--chart-volume-down')};
 }
@@ -336,17 +336,17 @@ function drawReviewIndex() {
   if (!lib || container.clientWidth<80) return;
   const {period,session}=researchChart;
   const palette=chartPalette();
-  const layout={background:{type:lib.ColorType.Solid,color:palette.card},textColor:palette.quiet};
+  const layout={background:{type:lib.ColorType.Solid,color:palette.card},textColor:palette.quiet,fontFamily:palette.fontFamily};
   if (!researchChart.api) {
     researchChart.api=lib.createChart(container,{width:container.clientWidth,height:container.clientHeight,layout,
-      grid:{vertLines:{visible:false},horzLines:{color:palette.line}},rightPriceScale:{entireTextOnly:true,scaleMargins:{top:.19,bottom:.13},minimumWidth:68},
+      grid:{vertLines:{visible:false},horzLines:{color:palette.grid}},rightPriceScale:{entireTextOnly:true,scaleMargins:{top:.19,bottom:.13},minimumWidth:68},
       timeScale:{timeVisible:false,secondsVisible:false,fixLeftEdge:true,fixRightEdge:true,tickMarkFormatter:time=>typeof time==='number' ?
         new Date(time*1000).toLocaleTimeString('en-GB',{timeZone:'Asia/Shanghai',hour:'2-digit',minute:'2-digit'}) : null}});
     researchChart.series=researchChart.api.addLineSeries({color:palette.price,lineWidth:2,priceLineVisible:false});
   }
   const {api,series}=researchChart;
   api.resize(container.clientWidth,container.clientHeight);
-  api.applyOptions({layout,timeScale:{timeVisible:period==='minute'},grid:{horzLines:{color:palette.line}}});
+  api.applyOptions({layout,timeScale:{timeVisible:period==='minute'},grid:{horzLines:{color:palette.grid}}});
   series.applyOptions({color:palette.price});
   const index=session?.pulse?.index;
   const rows=period==='day' ? (index?.day||[]).map(([time,,,,value])=>({time,value})) :

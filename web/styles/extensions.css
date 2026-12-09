@@ -1,18 +1,18 @@
-.ops-card{margin:14px 0;padding:14px 16px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
+.ops-card{margin:10px 0;padding:11px 14px;border:1px solid var(--line);border-radius:8px;background:var(--card)}
 #strategy-replay summary,.ops-card summary{cursor:pointer;font-weight:650}
-.ops-tools,.ops-form,.ops-chips{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:10px 0}
+.ops-tools,.ops-form,.ops-chips{display:flex;align-items:center;gap:6px 8px;flex-wrap:wrap;margin:8px 0}
 .ops-table{max-width:100%;overflow-x:auto;margin:.6em 0}
 .ops-table table{min-width:560px;width:100%}
 .ops-table th,.ops-table td{white-space:normal;vertical-align:top}
 .ops-table th:first-child,.ops-table td:first-child{text-align:left}
-.ops-tools [aria-pressed=true]{color:var(--red);border-color:currentColor}
-.ops-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(210px,1fr));gap:8px}
-.ops-metric{padding:10px;border:1px solid var(--line);border-radius:5px}
+.ops-tools [aria-pressed=true]{color:var(--primary);background:var(--primary-soft);border-color:currentColor}
+.ops-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,200px),1fr));gap:8px}
+.ops-metric{padding:9px 11px;background:var(--soft);border:1px solid var(--line);border-radius:5px}
 .ops-metric b,.ops-metric small{display:block}.ops-metric small{margin-top:5px;color:var(--quiet)}
-.ops-metric b:before{content:'';display:inline-block;margin-right:7px;width:8px;height:8px;border-radius:50%;background:#718395}
-.ops-metric[data-status=ok] b:before{background:#1c986e}.ops-metric[data-status=warn] b:before{background:#ca8523}
+.ops-metric b:before{content:'';display:inline-block;margin-right:7px;width:8px;height:8px;border-radius:50%;background:var(--muted-2)}
+.ops-metric[data-status=ok] b:before{background:var(--green)}.ops-metric[data-status=warn] b:before{background:var(--gold)}
 .ops-form input{max-width:100%;padding:6px 9px}.ops-form label{display:grid;gap:4px}
 .ops-chips{max-height:12em;overflow:auto;align-items:flex-start}
-.ops-feedback{font-size:.9rem;color:var(--quiet)}.ops-card h2{margin:0 0 10px}
+.ops-feedback{font-size:.9rem;color:var(--quiet)}.ops-card h2{margin:0 0 8px;font-size:15px;color:var(--headline)}
 
 #strategy-replay .ops-table th{white-space:nowrap}

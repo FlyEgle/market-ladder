@@ -57,7 +57,7 @@ function paintTapeChart() {
   const {width,height} = tapeCanvas.getBoundingClientRect();
   if (!L || width<150 || height<100) return;
   const palette = chartPalette();
-  const layout = {background:{type:L.ColorType.Solid,color:palette.card},textColor:palette.quiet};
+  const layout = {background:{type:L.ColorType.Solid,color:palette.card},textColor:palette.quiet,fontFamily:palette.fontFamily};
   if (!tapeChart.api) {
     const api=L.createChart(tapeCanvas,{width,height,layout,
       leftPriceScale:{visible:true,entireTextOnly:true,scaleMargins:{top:.15,bottom:.36}},
@@ -66,7 +66,7 @@ function paintTapeChart() {
       timeScale:{visible:false,timeVisible:true,secondsVisible:false,fixLeftEdge:true,fixRightEdge:true,uniformDistribution:true,tickMarkMaxCharacterLength:8,
         tickMarkFormatter:stamp=>tapeClock.format(stamp*1000).slice(0,5)},
       localization:{timeFormatter:stamp=>tapeClock.format(stamp*1000)},
-      grid:{vertLines:{color:palette.line},horzLines:{color:palette.line}}});
+      grid:{vertLines:{color:palette.grid},horzLines:{color:palette.grid}}});
     const priceOpts={priceScaleId:'left',priceLineVisible:false,lastValueVisible:false,
       autoscaleInfoProvider:()=>tapeChart.range ? {priceRange:tapeChart.range} : null};
     const amountOpts={priceScaleId:'amount',priceLineVisible:false,lastValueVisible:false,
@@ -89,7 +89,7 @@ function paintTapeChart() {
   }
   const chart=tapeChart;
   chart.api.resize(width,height);
-  chart.api.applyOptions({layout,grid:{vertLines:{color:palette.line},horzLines:{color:palette.line}}});
+  chart.api.applyOptions({layout,grid:{vertLines:{color:palette.grid},horzLines:{color:palette.grid}}});
   chart.priceSeries.applyOptions({color:palette.price});
   chart.vwap.applyOptions({color:palette.vwap});
   chart.index.applyOptions({color:palette.index});
