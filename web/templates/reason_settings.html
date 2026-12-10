@@ -1,0 +1,12 @@
+<section class="settings-section" id="reason-settings" aria-labelledby="reason-settings-title">
+  <h2 id="reason-settings-title">同花顺扶摇 API</h2><p id="hithink-status" class="panel-note" role="status"></p>
+  <form id="hithink-form" class="rotation-controls">
+    <label>API Key <input type="password" id="hithink-key" autocomplete="off" placeholder="填写扶摇密钥"></label>
+    <button type="submit" value="save" class="reset action-primary">验证并保存至钥匙串</button>
+    <button type="submit" value="verify" class="reset">验证连接</button>
+    <button type="button" class="reset action-ghost" id="hithink-clear">清除本机密钥</button></form>
+  <div class="rotation-controls"><label>截止交易日 <select id="reason-scan-day"></select></label>
+    <label>回溯交易日数 <input type="number" min="1" step="1" id="reason-scan-days"></label>
+    <button type="button" class="reset" id="reason-scan">补采涨停原因</button></div>
+  <p id="reason-scan-status" class="panel-note" role="status"></p>
+</section>

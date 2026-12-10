@@ -114,3 +114,7 @@ def deepseek_keychain():
 
 def ifind_keychain():
     return app_keychain("com.market-ladder.ifind")
+
+
+def hithink_keychain():
+    return app_keychain("com.market-ladder.hithink")

@@ -219,6 +219,11 @@ def run_command(args, excluded_codes):
         if args.command in ("refresh", "backfill"):
             from market_ladder.workbench.qualification_jobs import after_archive
             after_archive(args.db, session["date"])
+            try:
+                from market_ladder.workbench import reason_jobs
+                reason_jobs.after_archive(args.db, session["date"])
+            except Exception as error:
+                LOG.warning("收盘归档已完成，涨停原因采集暂缓（%s）", type(error).__name__)
         if args.command == "refresh" and not session.get("provisional"):
             from market_ladder.core.retention import schedule
             schedule(db, args.db, session["date"])

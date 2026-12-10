@@ -7,6 +7,9 @@ from market_ladder.core.fast_json import dumps_json_bytes, dumps_json_str, loads
 from market_ladder.core.retention import decode_archive
 from market_ladder.feeds.market import decimal
 from market_ladder.paths import WEB_DIR
+from market_ladder.review import board_review, reasons
+from market_ladder.review.reason_config import load_config as reason_config
+from market_ladder.review.qualification import report as qualification_report
 from market_ladder.review.attention import attention_view
 from market_ladder.review.details import detail_candidates
 from market_ladder.review.lhb import KIND_LABELS, aliases_by_key, annotated_stocks, catalogue
@@ -16,7 +19,7 @@ from market_ladder.watch.selector import amount_median
 
 STYLES = ("base.css", "panels.css")
 SCRIPTS = (
-    "core.js", "overview.js", "industry-cloud.js", "stock-dialog.js", "stock-chart.js",
+    "core.js", "board-review.js", "overview.js", "industry-cloud.js", "stock-dialog.js", "stock-chart.js",
     "directions.js", "watch.js", "review.js", "catalyst.js", "personal.js", "workbench.js", "tape-chart.js", "limit-radar.js", "start.js",
 )
 
@@ -54,7 +57,7 @@ def add_archived_front_activity(session, archive):
             row.update(activity=float(volume), volumeRatio=float(volume))
 
 
-def render_session(db, day, excluded_codes, *, include_details=True):
+def render_session(db, day, excluded_codes, *, include_details=True, service=False):
     record = db.execute("SELECT payload FROM session WHERE day=?", (day,)).fetchone()
     if not record:
         return None
@@ -62,7 +65,7 @@ def render_session(db, day, excluded_codes, *, include_details=True):
     session = public_session(archive, excluded_codes)
     session["marketAttention"] = attention_view(db, day)
     annotated_stocks(session["seatBoard"], aliases_by_key(db))
-    session["observation"] = read_pool(db, excluded_codes, source=day)
+    session["observation"] = read_pool(db, excluded_codes, source=day, adjusted=service)
     session["details"] = {}
     if include_details:
         wanted = detail_candidates(session)
@@ -75,6 +78,16 @@ def render_session(db, day, excluded_codes, *, include_details=True):
                                   (day, row["symbol"])).fetchone()
                 if bars and bars[0]:
                     session["details"][row["symbol"]] = {"day": loads_json(bars[0])}
+    cfg = reason_config()
+    evidence = board_review.evidence_for(db)
+    session["limitReasons"] = reasons.build(db, session, excluded_codes, cfg, service=service, archive=archive)
+    session["boardReview"] = board_review.build(db, session, session["limitReasons"], excluded_codes,
+                                              cfg, service=service, evidence=evidence)
+    # Use technical evidence only. Personal confirmations stay in the private qualification endpoint.
+    qualified = None
+    if session["observation"] and evidence.get("days", {}).get(day):
+        qualified = qualification_report(db, day, evidence=evidence)
+    reasons.overlay_watch(session, session["limitReasons"], session["boardReview"], qualified)
     add_archived_front_activity(session, archive)
     if not include_details:
         session["details"] = {}
@@ -88,11 +101,11 @@ def render_page(db, excluded_codes, *, service=False):
         if service and index:
             public.append({"date": day, "_stub": True})
         else:
-            public.append(render_session(db, day, excluded_codes, include_details=not service))
+            public.append(render_session(db, day, excluded_codes, include_details=not service, service=service))
     if service and public:
         # The full current rotation matrix alone can exceed a megabyte. Preserve it
         # and the radar/seat reports inline while keeping historical sessions lazy.
-        fields = ("directionDiscovery", "clusterRotation", "limitRadar", "seatBoard", "capacity", "groups", "observation", "stocks")
+        fields = ("limitReasons", "boardReview", "directionDiscovery", "clusterRotation", "limitRadar", "seatBoard", "capacity", "groups", "observation", "stocks")
         panels = {key: public[0][key] for key in fields if key in public[0]}
         encoded = dumps_json_bytes(panels)
         if len(encoded) > 256_000:
@@ -114,6 +127,8 @@ def render_page(db, excluded_codes, *, service=False):
     return (template.replace("<!--STYLE-->", styles).replace("<!--CHART_LIBRARY-->", vendor)
             .replace("<!--PANEL_STYLE-->", '<link rel="stylesheet" href="/assets/base.css"><link rel="stylesheet" href="/assets/panels.css">' if service else "")
             .replace("<!--EXTENSIONS-->", '<div id="ops-settings"></div>' if service else "")
+            .replace("<!--REASON_SETTINGS-->", read_asset("templates", "reason_settings.html") if service else "")
+            .replace("<!--REASON_IMPORT-->", read_asset("templates", "reason_import.html") if service else "")
             .replace("<!--QUALIFICATION_NAV-->", read_asset("templates", "qualification_nav.html") if service else "")
             .replace("<!--QUALIFICATION_VIEW-->", read_asset("templates", "qualification_view.html") if service else "")
             .replace("<!--JUDGMENTS-->", '<details id="judgments-ledger" class="rotation-panel review-ledger"><summary>判断追踪与胜率复盘</summary><div id="judgments-content"></div></details>' if service else "")

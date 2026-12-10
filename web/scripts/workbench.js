@@ -284,6 +284,24 @@ function syncTapeVisibility() {
 document.addEventListener('visibilitychange',syncTapeVisibility);
 window.addEventListener?.('pagehide',()=>{closeStream();});
 
+let reasonControlsModule;
+async function refreshReasonArchives() {
+  const day=state.day, anchors=[...new Set([data[0]?.date,day].filter(Boolean))];
+  const frames=await Promise.all(anchors.map(date=>workbenchRequest('/session?'+new URLSearchParams({day:date}),undefined,30000)));
+  for(const [i,frame] of frames.entries()) if (frame.date!==anchors[i] || frame._stub) throw Error('归档日期不一致，请刷新页面。');
+  if (state.day!==day) return refreshReasonArchives();
+  for(let i=0;i<data.length;i++) data[i]=frames.find(frame=>frame.date===data[i].date) || {date:data[i].date,_stub:true};
+  overview(selected());renderFilters();renderWatch(selected());renderResearch(selected());
+}
+async function initReasonControls(section) {
+  const host=$(section==='settings'?'reason-settings':'reason-import');
+  if (!served || !host) return;
+  try {
+    reasonControlsModule ||= import('/assets/reason-controls.js').catch(error=>{reasonControlsModule=null;throw error;});
+    const mod=await reasonControlsModule;
+    mod.mount(section,{$,esc,formatReviewTime,request:workbenchRequest,frame:selected,days:()=>data.map(s=>s.date),refresh:refreshReasonArchives});
+  } catch {$(section==='settings'?'hithink-status':'reason-import-status').textContent='页面控件未加载，请刷新重试。';}
+}
 function openWorkbenchPage(page) {
   wb.page = page;
   paintRefreshButton(refreshView.state);
@@ -293,6 +311,7 @@ function openWorkbenchPage(page) {
   if (page!=='review') closeStream('limit');
   if (page === 'settings') {
     loadExtensions('settings');
+    initReasonControls('settings');
     workbenchRequest('/settings').then(showWorkbenchSettings).catch(error => {
       $('settings-status').textContent = error.message;
     });

@@ -6,13 +6,16 @@ from dataclasses import dataclass
 from threading import Lock
 
 from market_ladder.workbench.renderer import SCRIPTS, STYLES
+from market_ladder.review.reason_config import load_config
+from market_ladder.paths import CONFIG_DIR
 
 # Revisions cover the entire row, including same-size payload replacements.
 # INSERT OR REPLACE also fires the INSERT trigger even with recursive_triggers off.
 _DAY = {"session": "day", "detail": "day", "observation_pool": "source_day",
         "watch_adjustment": "target_day", "archive_quote_extras": "day",
         "market_daily_quotes": "day", "limit_radar_day": "day",
-        "limit_radar_seat": "day", "intraday_limit_event": "day"}
+        "limit_radar_seat": "day", "intraday_limit_event": "day", "intraday_floor": "day",
+        "limit_reason_day": "day", "limit_reason_meta": "day", "manual_theme_notes": "day"}
 _GLOBAL = ("market_attention", "sprite_sessions", "lhb_seat", "lhb_seat_alias", "lhb_seat_record")
 
 
@@ -71,11 +74,20 @@ def session_version(db, day, excluded, custom, web):
     global_scopes = _GLOBAL if home else ("market_attention", "sprite_sessions", "lhb_seat_alias")
     assets = ()
     if home:
-        files = [web/"templates"/n for n in ("index.html", "sprite_panel.html", "qualification_nav.html", "qualification_view.html")]
+        files = [web/"templates"/n for n in ("index.html", "sprite_panel.html", "qualification_nav.html", "qualification_view.html", "reason_settings.html", "reason_import.html")]
         files += [web/"scripts"/n for n in (*SCRIPTS, "hydrate-session.js")]
         files += [web/"styles"/n for n in STYLES]
         assets = tuple(signature(path) for path in files)
-    return (days, day, archive, details, revisions(db, day, ("session", "detail", "observation_pool", "market_daily_quotes",
+    lookback = load_config()["lookback_trading_days"]
+    # A correction to a prior session can change both its reason history and today's prior rotation state.
+    window = tuple(d for d, in db.execute("SELECT day FROM session WHERE day<=? ORDER BY day DESC LIMIT ?",
+                                           (day, max(lookback, 2))))
+    history = tuple((d, revisions(db, d, ("session", "limit_reason_day", "limit_reason_meta", "manual_theme_notes",
+                                          "archive_quote_extras", "market_daily_quotes"))) for d in window)
+    board = revisions(db, day, ("limit_radar_day", "intraday_limit_event", "intraday_floor"))
+    inputs = tuple(signature(CONFIG_DIR / f) for f in ("review_reasons.json", "qualification.json", "curated_baskets.json"))
+    inputs += (signature(custom.parent / "qualification" / "observations.json"),)
+    return (days, day, history, board, inputs, archive, details, revisions(db, day, ("session", "detail", "observation_pool", "market_daily_quotes",
                                            "archive_quote_extras")), target,
             revisions(db, target[0], ("watch_adjustment",)) if target else (),
             revisions(db, "", global_scopes), signature(excluded), signature(custom), assets)

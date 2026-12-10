@@ -15,6 +15,21 @@ _SCHEMA = CARD_ATTEMPT_SCHEMA + ";\n" + """
             json_extract(payload,'$.provisional'), instr(json_extract(payload,'$.issues'),'龙虎榜仍在分批披露'));
         CREATE INDEX IF NOT EXISTS session_repair_inputs ON session(day,
             json_extract(payload,'$.publishComplete'), json_extract(payload,'$.provisional'), json_extract(payload,'$.issues'));
+        CREATE TABLE IF NOT EXISTS limit_reason_day(
+            day TEXT NOT NULL, symbol TEXT NOT NULL, source TEXT NOT NULL, raw_reason TEXT,
+            reason_tags TEXT NOT NULL, reason_summary TEXT, keywords TEXT NOT NULL, continue_day_text TEXT,
+            captured_at TEXT NOT NULL, PRIMARY KEY(day,symbol,source));
+        CREATE TABLE IF NOT EXISTS limit_reason_text(
+            day TEXT NOT NULL, symbol TEXT NOT NULL, source TEXT NOT NULL, body TEXT NOT NULL,
+            PRIMARY KEY(day,symbol,source));
+        CREATE TABLE IF NOT EXISTS limit_reason_meta(
+            day TEXT NOT NULL, source TEXT NOT NULL, status TEXT NOT NULL, total INTEGER NOT NULL,
+            covered INTEGER NOT NULL, stats_json TEXT, warnings_json TEXT, captured_at TEXT NOT NULL,
+            PRIMARY KEY(day,source));
+        CREATE TABLE IF NOT EXISTS manual_theme_notes(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, symbol TEXT, theme TEXT,
+            source_label TEXT NOT NULL, reason TEXT, summary TEXT, stage TEXT, updated_at TEXT NOT NULL);
+        CREATE INDEX IF NOT EXISTS manual_theme_day ON manual_theme_notes(day,symbol);
         CREATE TABLE IF NOT EXISTS maintenance_run(day TEXT PRIMARY KEY);
         CREATE TABLE IF NOT EXISTS archive_quote_extras(day TEXT PRIMARY KEY, payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS market_daily_quotes(

@@ -1,0 +1,9 @@
+<details id="reason-import" class="review-import" hidden>
+  <summary>导入外部复盘备注</summary>
+  <form id="reason-import-form"><label for="reason-import-text">当前归档日的本机备注</label>
+    <textarea id="reason-import-text" rows="4" placeholder="粘贴 JSON 数组或带列名的制表文本"></textarea>
+    <small class="panel-note">可填写股票代码、题材、来源、原因、简析和阶段。请保留外部资料的来源名称。</small>
+    <div class="setting-actions"><button type="submit" class="reset action-primary">导入备注</button><button type="button" id="reason-import-clear" class="reset">清空当日备注</button></div>
+  </form><p id="reason-import-status" class="panel-note" role="status"></p>
+  <div id="reason-import-list"></div>
+</details>

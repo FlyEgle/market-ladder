@@ -36,10 +36,19 @@ function overview(session) {
 }
 
 function renderBoards(session) {
-  const rows = (session?.groups || []).filter(row => row.kind === state.kind);
+  const live=state.limitLive && reviewing();
+  if (live && state.kind==='reason') {state.kind='concept';state.group='';}
+  const reasonMode=state.kind==='reason', reasons=session?.limitReasons;
+  const rows = reasonMode ? reasonRankings(session) : (session?.groups || []).filter(row => row.kind === state.kind);
   const industry = state.kind === 'industry';
-  for (const btn of $('group-types').querySelectorAll('button')) btn.setAttribute('aria-pressed', btn.dataset.kind === state.kind);
-  $('board-note').textContent = industry ? '面积为涨停家数，色深为有效涨停数（一字板计半）' : '中位涨幅 >0.5% 且样本充足的主线优先';
+  for (const btn of $('group-types').querySelectorAll('button')) {
+    btn.setAttribute('aria-pressed', btn.dataset.kind === state.kind);
+    if (btn.dataset.kind==='reason') btn.hidden=Boolean(live);
+  }
+  $('board-note').textContent = reasonMode ? (reasons ? '官方原因覆盖 '+reasons.covered+' / '+reasons.total+' 只 · '+
+    (reasons.status==='missing_key'?'待配置扶摇 API':'缺档 '+reasons.missing+' 只')+
+    (reasons.summaryLimit?' · 单条简析最多 '+reasons.summaryLimit+' 字':'') : '暂无归档') :
+    industry ? '面积为涨停家数，色深为有效涨停数（一字板计半）' : '中位涨幅 >0.5% 且样本充足的主线优先';
   $('industry-panel').hidden = !industry;
   $('boards').hidden = industry;
   const focusGroup = document.activeElement?.dataset.group;
@@ -47,7 +56,17 @@ function renderBoards(session) {
   $('board-selection').hidden = !current;
   if (current) {
     $('board-selection-label').textContent = (industry ? cleanIndustry(current.name) : current.name) +
-      ' · 涨停 ' + current.count + ' 只 · 有效 ' + current.effective;
+      ' · 涨停 ' + current.count + ' 只'+(current.effective==null?'':' · 有效 '+current.effective);
+  }
+  showReasonSelection(session,current,reasonMode);
+  const importHost=$('reason-import');
+  if(importHost) {
+    importHost.hidden=!(served && reasonMode && reasons?.allowManualImport);
+    if (!importHost.hidden && typeof initReasonControls==='function') initReasonControls('import');
+  }
+  if (reasonMode) {
+    $('boards').innerHTML=showReasonRanking(reasons,rows);
+    return;
   }
   if (industry) {
     renderIndustryCloud(rows, session);
@@ -57,7 +76,9 @@ function renderBoards(session) {
   $('boards').innerHTML = rows.length ? heads + rows.map((row, i) =>
     '<button class="board-item" data-group="' + esc(row.key) + '" aria-pressed="' + (state.group === row.key) + '">' +
     '<span class="board-name"><small class="rank">' + (i + 1) + '</small>' + esc(row.name) +
-    (row.pure ? '<small class="theme-tag">主线</small>' : '') + '</span><span class="board-gain ' + (row.average > 0 ? 'up' : row.average < 0 ? 'down' : '') + '">' + pct(row.average) +
+    (row.pure ? '<small class="theme-tag">主线</small>' : '') +
+    (reasons?.conceptHistory?.[row.key]?.length ? '<small class="reason-history-count">近 '+esc(reasons.lookback)+' 日 · '+reasons.conceptHistory[row.key].length+' 条涨停</small>':'')+
+    '</span><span class="board-gain ' + (row.average > 0 ? 'up' : row.average < 0 ? 'down' : '') + '">' + pct(row.average) +
     '</span><span class="board-count">' + row.count + ' 只 / ' + (row.ratio == null ? '—' : (100 * row.ratio).toFixed(1) + '%') +
     (Number.isFinite(row.ratio) ? '<span class="board-share" aria-hidden="true"><i style="width:' +
       Math.min(100,Math.max(0,row.ratio*100)) + '%"></i></span>' : '') +
@@ -70,7 +91,7 @@ function renderBoards(session) {
 function ladderRows(session, group) {
   const level = new Map();
   for (const row of session?.stocks || []) {
-    if (group && !row.groups.includes(group)) continue;
+    if (!matchArchiveGroup(row,group,session)) continue;
     if (!level.has(row.streak)) level.set(row.streak, []);
     level.get(row.streak).push(row);
   }
@@ -124,21 +145,22 @@ $('ladder-toggle').addEventListener('click', () => {
 function renderStocks(session) {
   const term = search.value.trim().toLowerCase();
   const rows = (session?.stocks || []).filter(row =>
-    (!state.group || row.groups.includes(state.group)) && (!state.level || row.streak === state.level) &&
+    matchArchiveGroup(row,state.group,session) && (!state.level || row.streak === state.level) &&
     (!market.value || row.market === market.value) && (!term || (row.name + row.code + row.industry).toLowerCase().includes(term))
   );
   if (sort.value === 'amount') rows.sort((a,b) => b.amount - a.amount);
   if (sort.value === 'time') rows.sort((a,b) => (a.firstSeal || '99').localeCompare(b.firstSeal || '99'));
   $('result-count').innerHTML = '显示 <b>' + rows.length + '</b> / ' + (session?.stocks.length || 0) + ' 只';
   const filterText = [];
-  const group = session?.groups.find(row => row.key === state.group);
+  const group = (state.kind==='reason'?reasonRankings(session):session?.groups)?.find(row => row.key === state.group);
   if (group) filterText.push(group.kind === 'industry' ? cleanIndustry(group.name) : group.name);
   if (state.level) filterText.push(levelName(state.level));
   $('active-filters').hidden = !filterText.length;
   $('active-filters').innerHTML = '当前筛选 <b>' + esc(filterText.join(' · ')) + '</b>';
   $('stock-rows').innerHTML = rows.length ? rows.map(row =>
     '<tr><td><button class="tname" data-stock="' + esc(row.symbol) + '">' + esc(row.name) + ' <span>' + esc(row.code) +
-    '</span></button></td><td><span class="badge">' + esc(rowLevel(row)) + '</span></td><td>' + esc(cleanIndustry(row.industry)) +
+    '</span></button>'+(session?.limitReasons?.bySymbol?.[row.symbol]?'<details class="row-reason"><summary>'+esc(reasonText(session.limitReasons.bySymbol[row.symbol]))+'</summary>'+evidenceMarkup(session.limitReasons.bySymbol[row.symbol])+'</details>':'')+
+    '</td><td><span class="badge">' + esc(rowLevel(row)) + '</span></td><td>' + esc(cleanIndustry(row.industry)) +
     '</td><td class="num">' + esc(price(row.close)) + '</td><td class="up">' + esc(pct(row.change)) +
     '</td><td class="num">' + esc(money(row.amount)) + '</td><td class="num">' + esc(row.firstSeal || '—') +
     '</td><td class="num">' + esc(row.openTimes ?? '—') + '</td></tr>'
@@ -150,6 +172,7 @@ function renderFilters() {
   renderBoards(session);
   renderLadder(session);
   renderStocks(session);
+  renderBoardReview(session);
 }
 
 function detail(symbol, feed, session = selected(), initialPeriod = 'intraday') {
@@ -157,13 +180,16 @@ function detail(symbol, feed, session = selected(), initialPeriod = 'intraday') 
     openRadarStock(symbol,null,feed,initialPeriod);
     return true;
   }
-  const archived = session?.stocks.find(item => item.symbol === symbol) ||
-    (session?.broken || session?.limitRadar?.broken || []).find(item => item.symbol === symbol);
+  const board=session?.boardReview;
+  const archived = session?.stocks?.find(item => item.symbol === symbol) ||
+    [session?.broken,session?.limitRadar?.broken,session?.limitRadar?.floors,board?.floors,board?.broken,board?.resealed,board?.timeline]
+      .map(list=>list?.find(row=>row.symbol===symbol)).find(Boolean);
   const watched = session?.observation?.stocks.find(item => item.symbol === symbol);
   const listed = session?.seatBoard?.find(item => item.symbol === symbol);
   const currentPool = served && watched && typeof wb!=='undefined' && wb.page==='watch' && session.date===data[0]?.date;
   if (archived || watched || listed) openStockDetail({...listed, ...watched, ...archived,
     code:symbol.slice(2), lhb:listed?.lhb || archived?.lhb || watched?.lhb,
+    reasonOverlay:session?.limitReasons?.bySymbol?.[symbol] || watched?.reasonOverlay || archived?.reasonOverlay,
     groups: [...new Set([...(archived?.groups || []), ...(watched?.tags || []).map(tag => tag.sector)])]},
     {...session.details?.[symbol],intradayDay:session.date}, currentPool ?
       session.observation.targetDate || session.date : session.date, feed, initialPeriod, watched ? "watch" : "");
@@ -176,9 +202,18 @@ document.querySelector('main').addEventListener('click', (event) => {
   if (button.dataset.seatView || button.dataset.seatKey) return;
   if (button.closest('#watch,#sprite,#settings,#pulse,#lhb') && !button.dataset.stock) return;
   const {kind, group, level, reveal, stock} = button.dataset;
+  if (stock && button.dataset.reasonDay) {
+    const frame=selected(), day=button.dataset.reasonDay;
+    const entry=frame?.limitReasons?.history?.find(row=>row.symbol===stock && row.date===day);
+    if (entry) {
+      const historic=data.find(s=>s.date===day);
+      return openStockDetail({...entry,reasonOverlay:entry},historic?.details?.[stock] || {},day);
+    }
+  }
   if (stock) return detail(stock, button.dataset.stockFeed);
+  if (button.closest('#reason-import,#board-review')) return;
   if (kind && kind !== state.kind) { state.kind = kind; state.group = ''; state.level = 0; }
-  if (group) { state.group = state.group === group ? '' : group; state.level = 0; }
+  if (group) { state.group = state.group === group ? '' : group; state.level = 0; if (state.kind==='reason') state.ladderGlobal=false; }
   if (level) state.level = state.level === Number(level) ? 0 : Number(level);
   if (reveal) {
     const item = Number(reveal);
@@ -228,6 +263,7 @@ async function selectArchiveDay(day) {
   expanded.clear();
   watchSector = '';
   watchRole = '';
+  if(typeof watchReason!=='undefined') watchReason='';
   overview(selected());
   renderFilters();
   renderWatch(selected());

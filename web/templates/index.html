@@ -80,6 +80,7 @@
           <div class="tabs" id="group-types" aria-label="板块类型">
             <button class="tab" data-kind="concept" aria-pressed="true">概念主线</button>
             <button class="tab" data-kind="industry" aria-pressed="false">行业云图</button>
+            <button class="tab" data-kind="reason" aria-pressed="false">涨停原因</button>
           </div>
         </div>
         <div id="industry-panel" class="industry-panel">
@@ -89,6 +90,8 @@
         </div>
         <div id="boards" class="board-list" hidden></div>
         <div id="board-selection" class="board-selection" hidden><div id="board-selection-label" aria-live="polite"></div><a href="#stocks">查看个股</a><button class="reset action-ghost" id="clear-group">清除</button></div>
+        <div id="reason-lookback" class="review-lookback" hidden></div>
+        <!--REASON_IMPORT-->
       </section>
       <section class="panel" id="ladder">
         <div class="panel-head">
@@ -101,6 +104,21 @@
         <div id="ladder-list" class="ladder-body"></div>
       </section>
     </div>
+    <section id="board-review" class="panel review-dossier" hidden>
+      <header class="panel-head"><div><h2>盘面梳理</h2><p class="panel-note" id="board-review-heading"></p></div>
+        <span id="board-stage" class="signal-badge"></span></header>
+      <div id="board-kpis" class="dossier-kpis" role="group" aria-label="当日全市场指标"></div>
+      <div class="dossier-controls"><div id="board-dimension" class="dossier-segments" role="group" aria-label="复盘维度">
+        <button type="button" data-board-dimension="" aria-pressed="true">全部</button>
+        <button type="button" data-board-dimension="seal" aria-pressed="false">涨停封板</button>
+        <button type="button" data-board-dimension="break" aria-pressed="false">炸板回封</button>
+        <button type="button" data-board-dimension="floor" aria-pressed="false">跌停撬板</button>
+        <button type="button" data-board-dimension="sector" aria-pressed="false">板块切换</button>
+        <button type="button" data-board-dimension="flow" aria-pressed="false">资金流向</button>
+      </div>
+        <label>板块 / 涨停原因 <select id="board-theme"><option value="">全部方向</option></select></label></div>
+      <div id="board-review-body"></div>
+    </section>
     <section id="limit-panel" class="panel" hidden>
       <div class="panel-head"><div><h2>涨停时间线</h2><div class="limit-status-line" role="status"><span id="limit-status" class="panel-note"></span><span id="limit-sentiment" class="limit-warning" hidden></span></div></div>
         <button id="limit-play" class="reset" hidden>播放当日实录</button></div>
@@ -154,18 +172,21 @@
       </form>
       <div id="watch-roles" class="watch-sectors" role="group" aria-label="观察池角色分类"></div>
       <div id="watch-sectors" class="watch-sectors" role="group" aria-label="观察池板块"></div>
+      <p id="watch-theme-stage" class="panel-note watch-stage" hidden></p>
+      <div id="watch-reasons" class="watch-reason-pills" role="group" aria-label="按涨停原因筛选" hidden></div>
       <div class="filters">
         <label class="search"><span aria-hidden="true">⌕</span><input id="watch-search" type="search" placeholder="筛选已入池股票" aria-label="按名称或代码筛选已入池股票"></label>
         <select id="watch-sort" aria-label="观察池排序">
           <option value="">入池顺序</option><option value="change">涨幅从高到低</option><option value="turnover">换手率从高到低</option>
           <option value="activity">量比从高到低</option><option value="amount">成交额从高到低</option>
+          <option value="reason">按涨停原因分组</option>
         </select>
         <button type="button" class="reset action-ghost" id="watch-clear">重置筛选</button>
         <span id="watch-count" class="filter-label" aria-live="polite"></span>
       </div>
       <details id="watch-issues" class="watch-issues" hidden><summary>数据覆盖提示</summary><ul></ul></details>
       <div class="overflow">
-        <table aria-label="观察池个股"><thead><tr><th scope="col">股票</th><th scope="col">入池角色</th><th scope="col">涨幅</th><th scope="col">换手率</th><th scope="col">量比</th><th scope="col">成交额</th><th scope="col">首封 / 炸板</th><th scope="col">龙虎榜</th><th id="watch-adjust-heading" scope="col" hidden>操作</th></tr></thead><tbody id="watch-rows"></tbody></table>
+        <table class="watch-stocks-table" aria-label="观察池个股"><thead><tr><th scope="col">股票</th><th scope="col">入池角色</th><th scope="col">涨幅</th><th scope="col">换手率</th><th scope="col">量比</th><th scope="col">成交额</th><th scope="col">首封 / 炸板</th><th scope="col">龙虎榜</th><th id="watch-adjust-heading" scope="col" hidden>操作</th></tr></thead><tbody id="watch-rows"></tbody></table>
       </div>
     </div>
   </section>
@@ -313,6 +334,9 @@
     <div class="panel-head page-heading"><div><h1>系统与配置</h1><p class="panel-note" id="feishu-status"></p></div></div>
     <p id="settings-offline" class="empty"><a href="http://127.0.0.1:8766/#settings">打开本机工作台配置飞书</a></p>
     <div id="ops-health" aria-live="polite"></div>
+    <!--REASON_SETTINGS-->
+    <section class="settings-section" aria-labelledby="feishu-config-title">
+      <h2 id="feishu-config-title">飞书推送配置</h2>
     <div class="settings-grid">
       <form id="feishu-form" hidden>
       <label>机器人 Webhook <input id="feishu-webhook" type="password" autocomplete="off" placeholder="留空保留已保存的地址"></label>
@@ -330,6 +354,7 @@
         </dl>
       </aside>
     </div>
+    </section>
     <!--EXTENSIONS-->
   </section>
 </main>
@@ -384,6 +409,7 @@
     </div>
     <div id="detail-data" class="detail-facts"></div>
     <p id="detail-groups" class="detail-groups"></p>
+    <section id="detail-limit-reason" class="detail-limit-reason" aria-label="涨停原因与采集依据" hidden></section>
   </div>
 </dialog>
 <!--CHART_LIBRARY-->

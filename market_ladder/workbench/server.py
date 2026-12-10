@@ -22,7 +22,11 @@ from market_ladder.feeds.deepseek import DeepSeekError
 from market_ladder.catalyst.session import AFTER_CLOSE
 from market_ladder.core.fast_json import dumps_json_bytes
 from market_ladder.core.db import connect_sqlite, open_database
-from market_ladder.core.keychain import deepseek_keychain, ifind_keychain
+from market_ladder.core.keychain import deepseek_keychain, ifind_keychain, hithink_keychain
+from market_ladder.workbench.hithink_session import HithinkSession
+from market_ladder.workbench import reason_jobs
+from market_ladder.review.reason_config import load_config as reason_config
+from market_ladder.review.reasons import reason_text
 from market_ladder.workbench.ifind_session import IFindSession
 
 from market_ladder.core.settings import custom_clusters, excluded_stocks, read_excluded_codes, save_settings
@@ -73,6 +77,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
     webhook_lock = Lock()
     last_test = 0
     ifind = IFindSession(ifind_keychain())
+    hithink = HithinkSession(hithink_keychain())
     def sprite_state(raw):
         state = dict(raw)
         state["mode"] = "live" if auto_refresh else "preview"
@@ -221,7 +226,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         version = session_version(db, None, EXCLUDED_STOCKS, db_path.with_name("custom_clusters.local.json"), WEB_DIR)
                         return self.cached(("/", responses.epoch, version), lambda: render_page(
                             db, read_excluded_codes(EXCLUDED_STOCKS), service=True), db=db, compress=True)
-                if route.path in ("/assets/base.css", "/assets/panels.css", "/assets/extensions.js", "/assets/extensions.css", "/assets/holdings.js", "/assets/ledgers.js", "/assets/qualification.js"):
+                if route.path in ("/assets/base.css", "/assets/panels.css", "/assets/extensions.js", "/assets/extensions.css", "/assets/holdings.js", "/assets/ledgers.js", "/assets/qualification.js", "/assets/reason-controls.js"):
                     name = route.path.rsplit("/", 1)[1]
                     css = name.endswith(".css")
                     file = WEB_DIR / ("styles" if css else "scripts") / name
@@ -269,15 +274,30 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         if route.path == "/excluded-stocks":
                             return self.out(excluded_stocks(db, db_path, EXCLUDED_STOCKS))
                         return self.out(custom_clusters(db, db_path, read_excluded_codes(EXCLUDED_STOCKS)))
+                if route.path == "/hithink-status":
+                    return self.out({**hithink.status(), "job": reason_jobs.status(db_path),
+                                     "lookbackTradingDays": reason_config()["lookback_trading_days"]})
+                if route.path == "/reasons-collect":
+                    return self.out(reason_jobs.status(db_path))
                 if route.path == "/qualification-collect":
                     return self.out(qualification_jobs.status(db_path))
-                if route.path in ("/session", "/qualification"):
-                    days = parse_qs(route.query, keep_blank_values=True).get("day", [])
+                if route.path in ("/session", "/qualification", "/reason-text"):
+                    params = parse_qs(route.query, keep_blank_values=True)
+                    days = params.get("day", [])
                     try:
                         if len(days) != 1 or dt.date.fromisoformat(days[0]).isoformat() != days[0]:
                             raise ValueError
                     except ValueError:
                         return self.out({"error": "请使用 YYYY-MM-DD 交易日"}, status=400)
+                    if route.path == "/reason-text":
+                        symbols = params.get("symbol", [])
+                        if len(symbols) != 1 or not market_board(symbols[0]):
+                            return self.out({"error": "无效证券代码"}, status=400)
+                        if symbols[0][2:] in read_excluded_codes(EXCLUDED_STOCKS):
+                            return self.out({"error": "该股票已排除"}, status=404)
+                        with closing(connect()) as db:
+                            result = reason_text(db, days[0], symbols[0])
+                        return self.out(result)
                     if route.path == "/qualification":
                         from market_ladder.review.qualification import report as qualification_report
                         with closing(connect()) as db:
@@ -296,7 +316,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         db.execute("BEGIN")
                         version = session_version(db, days[0], EXCLUDED_STOCKS, db_path.with_name("custom_clusters.local.json"), WEB_DIR)
                         return self.cached(("/session", responses.epoch, version), lambda: render_session(
-                            db, days[0], read_excluded_codes(EXCLUDED_STOCKS), include_details=False), db=db, compress=True)
+                            db, days[0], read_excluded_codes(EXCLUDED_STOCKS), include_details=False, service=True), db=db, compress=True)
                 if route.path in ("/events/sprite", "/events/limit"):
                     return channels[route.path.rsplit("/",1)[1]].stream(self)
                 if route.path == "/state":
@@ -519,11 +539,42 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
                 maximum = 20_000 if self.path in ("/custom-clusters", "/catalyst-personal", *PRIVATE_LEDGERS) else 4096
+                if self.path == "/manual-theme-notes":
+                    maximum = reason_config()["manual_import_max_bytes"]
                 if not 0 < length <= maximum:
                     raise ValueError
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
                     raise ValueError
+                if self.path == "/hithink-key":
+                    action = body.get("action")
+                    if action == "clear":
+                        payload, status = hithink.forget()
+                    elif action == "connect" and type(body.get("remember", True)) is bool:
+                        payload, status = hithink.connect(body.get("key"), remember=body.get("remember", True))
+                    else:
+                        return self.out({"error":"请选择验证、保存或清除授权"}, status=400)
+                    return self.out(payload, status=status)
+                if self.path == "/reasons-collect":
+                    try:
+                        job = reason_jobs.start(db_path, body.get("day"), body.get("lookback"), session=hithink)
+                    except ValueError as error:
+                        return self.out({"error":str(error)}, status=400)
+                    return self.out(job, status=202)
+                if self.path == "/manual-theme-notes":
+                    from market_ladder.feeds.hithink_reasons import contains_key
+                    from market_ladder.review.reasons import import_notes
+                    cfg = reason_config()
+                    if not cfg["allow_manual_import"]:
+                        return self.out({"error":"本机已关闭手工备注导入"}, status=403)
+                    key = hithink.token()
+                    if key and contains_key(body, key):
+                        return self.out({"error": "请从备注中移除密钥后重试"}, status=400)
+                    with closing(connect()) as db:
+                        try:
+                            return self.out(import_notes(db, body, cfg))
+                        except ValueError as error:
+                            return self.out({"error":str(error)}, status=400)
                 if self.path in ("/qualification-collect", "/qualification-confirm"):
                     day = body.get("day")
                     try:

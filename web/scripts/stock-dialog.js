@@ -74,6 +74,9 @@ function showStockFacts() {
     ['炸板', stock.openTimes ?? '待核验']] : [['板位', '未涨停'], ['20 日成交额中位数', money(stock.medianAmount20 ?? medianAmount)]];
   $('detail-data').innerHTML = facts.map(([label, val]) => '<span>' + esc(label) + '<b>' + esc(val) + '</b></span>').join('');
   $('detail-groups').textContent = concepts.length ? '相关概念 · ' + concepts.join('、') : '';
+  const reason=stock.reasonOverlay || archivedReason(chartState.day,stock.symbol);
+  $('detail-limit-reason').hidden=!reason;
+  $('detail-limit-reason').innerHTML=reason?'<h3>涨停原因</h3>'+evidenceMarkup(reason,archivedReasonLookback(chartState.day)):'';
 }
 
 function mergeChartResponse(data, full = false) {

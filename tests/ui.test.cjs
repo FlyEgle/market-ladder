@@ -66,6 +66,8 @@ function load(...files) {
   };
   const context = vm.createContext(env);
   const run = code => vm.runInContext(code, context);
+  if (files.some(file=>['overview.js','stock-dialog.js','watch.js'].includes(file)) && !files.includes('board-review.js'))
+    files.unshift('board-review.js');
   for (const file of files) run(fs.readFileSync(path.join(__dirname,'..','web','scripts',file),'utf8'));
   return {run, $, timers, env};
 }
@@ -1774,4 +1776,267 @@ test('seat report preserves complete net amounts inside a keyboard-scrollable ta
   assert.match($('detail-feed').innerHTML,/class="overflow seat-detail-scroll" tabindex="0".*<th>净额<\/th>.*9,939\.28 万/s);
   assert.doesNotMatch(run("catalogueSeatLink({key:'x',name:'机构专用',kind:'institution',count:0})"),/<button|data-seat-key/);
   assert.match(run("catalogueSeatLink({key:'x',name:'机构专用',kind:'institution',count:2})"),/data-seat-key="x".*查看匿名汇总披露/);
+});
+
+test('archive reason tab links the ladder and detail table, distinguishes uncovered names, and shows actual concept lookback days',()=>{
+  const {run,$,env}=load('overview.js');
+  env.state={group:'',kind:'concept',level:0};env.expanded=new Set();env.levelName=n=>n+'板';env.rowLevel=s=>s.streak+'板';
+  env.pending='待归档';env.served=false;env.openStockDetail=(...args)=>{env.opened=args;};
+  const reason={name:'样例一',symbol:'sh600111',date:'2026-06-18',streak:2,boardType:'换手',tags:['样例主题'],summary:'摘要证据',source:'扶摇',capturedAt:'归档时刻',reasonStatus:'ok'};
+  env.frame={date:'2026-06-19',issues:[],stocks:[{...reason,groups:['concept:样例'],code:'600111'}, {...reason,name:'样例二',symbol:'sh600112',groups:[],code:'600112'}],
+    groups:[{kind:'concept',key:'concept:样例',name:'样例',count:1,effective:1}],
+    limitReasons:{lookback:7,covered:1,total:2,missing:1,bySymbol:{sh600111:reason,sh600112:{reasonStatus:'missing',tags:[]}},history:[reason],
+    conceptHistory:{'concept:样例':[0]},groups:[{name:'样例主题',key:'reason:样例主题',count:1,effective:1,height:2,leader:{name:'样例一'},boardTypes:{换手:1}}]}};
+  env.selected=()=>env.frame;
+  const click=dataset=>$('main').listeners.click({target:{closest:()=>({dataset,closest:()=>null})}});
+  click({group:'concept:样例'});
+  assert.match($('reason-lookback').innerHTML,/近 7 个归档交易日.*2026-06-18.*摘要证据.*扶摇/s);
+  click({stock:'sh600111',reasonDay:reason.date});assert.equal(env.opened[2],reason.date);
+  click({kind:'reason'});click({group:'reason:样例主题'});
+  assert.match($('boards').innerHTML,/reason:样例主题/);
+  for(const id of ['ladder-list','stock-rows']){
+    assert.match($(id).innerHTML,/样例一/);assert.doesNotMatch($(id).innerHTML,/样例二/);
+  }
+  click({group:'status:missing'});
+  assert.match($('stock-rows').innerHTML,/样例二/);assert.doesNotMatch($('stock-rows').innerHTML,/样例一/);
+});
+
+test('board dossier narrows by dimension and theme, selects a floor-only stock, and falls back to dated archive timing',()=>{
+  const {run,$,env}=load('overview.js');env.state={};env.openStockDetail=stock=>{env.opened=stock;};
+  const floor={symbol:'sz000591',name:'撬板样例',tags:['研究方向'],sectors:['金属'],state:'撬板转强',unsealAmount:1198,rebound:3};
+  const base={day:'交易日甲',headline:{label:'轮动切换',basis:'本地证据',tone:'watch'},stages:[],floors:[floor],broken:[],resealed:[],
+    flow:{missing:true},ladder:{total:4,levels:[],highest:3,promotionRate:null},timelineSource:'由收盘归档回算，无盘中秒级实录',
+    timeline:[{symbol:'sz000591',name:'撬板样例',time:'10:17:00',kind:'放量撬板',dimension:'floor',tags:floor.tags}]};
+  env.frame={date:base.day,stocks:[],boardReview:base};env.selected=()=>env.frame;
+  const pick=dimension=>$('board-dimension').listeners.click({target:{closest:()=>({dataset:{boardDimension:dimension}})}});
+  run('renderBoardReview(frame)');assert.match($('board-kpis').innerHTML,/晋级率待核/);
+  assert.match($('board-review-body').innerHTML,/无盘中秒级实录/);
+  pick('floor');$('board-theme').value='研究方向';$('board-theme').listeners.change();
+  assert.match($('board-review-body').innerHTML,/data-stock="sz000591".*撬板转强/s);
+  assert.doesNotMatch($('board-review-body').innerHTML,/行业资金观测暂缺|封板与晋级/);
+  assert.equal(run("detail('sz000591')"),true);assert.equal(env.opened.name,'撬板样例');
+  pick('flow');assert.match($('board-review-body').innerHTML,/当日行业资金观测暂缺/);
+});
+
+test('board review shows the archived KPI denominators and the complete filtered lists on demand',()=>{
+  const {run,$,env}=load('board-review.js');env.state={};
+  env.cleanIndustry=run(fs.readFileSync(path.join(__dirname,'../web/scripts/core.js'),'utf8').match(/const cleanIndustry = (.*);/)[1]);
+  const stock=(n)=>({symbol:'sh'+String(601000+n),name:'股票'+n,tags:['制造'],sectors:['C15饮料制造'],
+    firstSeal:'09:31:09',openTime:'10:12:23',resealTime:'10:26:18',change:n===0?-2:5});
+  const stocks=Array.from({length:9},(_,i)=>stock(i));
+  const raw='C15饮料制造';
+  const report={day:'样本日',headline:{label:'主线强化',basis:raw+' · 来自归档'},
+    coverage:{broken:0,resealed:stocks.length,floors:1},ladder:{total:27,highest:4,sealRate:.72},
+    stats:{page_boards:[{board_level:'two',promotion_rate:.33}]},broken:[],resealed:stocks,
+    floors:[{...stock(0),unsealTime:'11:28:03',unsealAmount:200,rebound:3.8,state:'撬板收盘'}],
+    stages:[{name:raw,label:'分歧退潮',basis:raw,tone:'weak'}],
+    flow:{source:'EASTMONEY',inflows:[{name:raw,net:12000}],outflows:[{name:'行业乙',net:-3000}]},
+    timeline:['封板','开板','回封','放量撬板'].map((kind,i)=>({...stock(i),kind,time:'11:00:03',dimension:['seal','break','break','floor'][i]}))};
+  env.frame={boardReview:report,stocks:[]};env.selected=()=>env.frame;
+  run('renderBoardReview(frame)');
+  const html=$('board-review-body').innerHTML, kpis=$('board-kpis').innerHTML;
+  assert.match(kpis,/72.0%/);assert.match(kpis,/二板 <b>33.0%/);assert.doesNotMatch(kpis,/晋级率待核/);
+  assert.match(kpis,/炸板未回封<\/span><strong>0/);
+  assert(html.indexOf('data-board-card="resealed"')<html.indexOf('data-board-card="broken"'));
+  const resealed=html.slice(html.indexOf('data-board-card="resealed"'),html.indexOf('data-board-card="broken"'));
+  assert.equal((resealed.match(/data-preview-extra hidden/g)||[]).length,3);
+  assert.match(resealed,/展开全部 9 只/);assert.match(resealed,/09:31<\/time> 封.*10:12<\/time> 炸.*10:26<\/time> 回/s);
+  assert.match(resealed,/class="down">-2/);assert.match(resealed,/class="up">5/);
+  assert.match(html,/class="dossier-floor-moves".*反弹 <b class="up">3.8.*收盘 <b class="down">-2/s);
+  assert.equal((html.match(/东方财富/g)||[]).length,2);
+  assert.match(html,/data-event="seal".*data-event="break".*data-event="reseal".*data-event="floor"/s);
+  assert.match($('board-theme').innerHTML,/<option value="C15饮料制造">饮料制造<\/option>/);
+  assert.doesNotMatch($('board-review-heading').textContent,/C15/);
+  $('board-theme').value=raw;$('board-theme').listeners.change();
+  assert.match($('board-review-body').innerHTML,/data-board-card="resealed".*展开全部 9 只/s);
+  const extra=[{hidden:true},{hidden:true}], list=$('board-list-resealed');
+  list.querySelectorAll=()=>extra;
+  const button=new Element('BUTTON');button.setAttribute('aria-controls','board-list-resealed');
+  Object.defineProperty(button,'dataset',{value:{showAll:'展开全部 9 只'}});
+  const toggle=()=>$('board-review-body').listeners.click({target:{closest:()=>button}});
+  toggle();assert(extra.every(el=>!el.hidden));assert.equal(button.getAttribute('aria-expanded'),'true');assert.equal(button.textContent,'收起');
+  toggle();assert(extra.every(el=>el.hidden));assert.equal(button.textContent,'展开全部 9 只');
+});
+
+test('watch reason counts intersect role and sector, distinguish missing from no recent limit and echo the market stage',()=>{
+  const {run,$,env}=load('watch.js');
+  env.lhbBadges=()=>'';
+  const stocks=[['A','核心','ok',['制造']],['B','核心','missing',[]],['C','跟踪','no_recent_limit',[]]]
+    .map(([name,primaryRole,status,tags],i)=>({name,code:String(i),symbol:'sz'+String(i),primaryRole,tags:[{sector:'concept:样例'}],
+      reasonOverlay:{tags,status,summary:'当日简析',source:'扶摇'},themeStage:{label:'主线强化',basis:'样例依据',tone:'strong'}}));
+  env.cleanIndustry=name=>name.replace(/^[A-Z]\d{2}/,'');
+  env.pool={stocks,sectors:[]};env.frame={limitReasons:{lookback:7},boardReview:{headline:{label:'轮动切换',basis:'C15酒业 · 来自归档结论'}}};
+  run("watchRole='核心';watchSector='concept:样例';renderWatchReasons(frame,pool,pool.stocks.filter(stock=>hasWatchRole(stock,watchRole)))");
+  assert.match($('watch-reasons').innerHTML,/原因缺档<\/span><small>1 只/);assert.match($('watch-reasons').innerHTML,/近 7 日未涨停<\/span><small>0 只/);
+  assert.match($('watch-theme-stage').textContent,/轮动切换.*酒业 · 来自归档结论/);assert.doesNotMatch($('watch-theme-stage').textContent,/C15/);
+  run("watchReason='reason:制造';renderWatchRows(pool)");assert.match($('watch-rows').innerHTML,/主线强化.*制造.*当日简析/s);assert.doesNotMatch($('watch-rows').innerHTML,/>B /);
+  run("watchReason='status:missing';renderWatchRows(pool)");assert.match($('watch-rows').innerHTML,/>B /);
+});
+
+test('watch long-tail reasons stay reachable and the selected singleton survives collapsing',()=>{
+  const {run,$,env}=load('watch.js');
+  const stocks=Array.from({length:8},(_,i)=>({name:'股票'+i,code:String(i),symbol:'code'+i,tags:[],
+    reasonOverlay:{tags:[i%2?'共振乙':'共振甲','独苗'+i],status:'ok'}}));
+  env.pool={stocks,sectors:[]};env.frame={observation:env.pool,limitReasons:{lookback:9}};
+  env.selected=()=>env.frame;
+  run('renderWatchReasons(frame,pool,pool.stocks)');
+  let html=$('watch-reasons').innerHTML;
+  assert.match(html,/共振甲/);assert.match(html,/更多原因 \(8\)/);assert.doesNotMatch(html,/独苗/);
+  assert.match(html,/原因缺档.*近 9 日未涨停/s);
+  $('watch-reasons').querySelector=()=>null;
+  $('watch-reasons').listeners.click({target:{closest:()=>({hasAttribute:()=>true})}});
+  assert.match($('watch-reasons').innerHTML,/独苗6/);
+  run("watchReason='reason:独苗6';watchReasonsExpanded=false;renderWatchReasons(frame,pool,pool.stocks)");
+  html=$('watch-reasons').innerHTML;
+  assert.match(html,/data-watch-reason="reason:独苗6" aria-pressed="true"/);
+  assert.doesNotMatch(html,/独苗7/);
+  $('watch-search').value='股票2';run("watchReason='';renderWatchReasons(frame,pool,pool.stocks)");
+  assert.match($('watch-reasons').innerHTML,/独苗2/);
+  assert.doesNotMatch($('watch-reasons').innerHTML,/共振乙/);
+});
+
+test('watch grouping counts distinct stocks and only real explanations expand',()=>{
+  const {run,$,env}=load('watch.js');
+  const rows=[['a','ok',['消费','白酒'],'实录简析'],['b','ok',['消费']],['c','missing',[]],['d','no_recent_limit',[]]];
+  const stocks=rows.map(([name,status,tags,summary])=>({name,code:name,symbol:name,tags:[],primaryRole:'前排连板',
+    reasonOverlay:{tags,status,summary},themeStage:{label:'待核',tone:'neutral',basis:'资料待核'}}));
+  env.pool={stocks,sectors:[]};env.lhbBadges=()=>'';
+  $('watch-sort').value='reason';
+  run('renderWatchRows(pool,undefined,12)');
+  const html=$('watch-rows').innerHTML;
+  assert.match(html,/消费 · 2 只/);assert.match(html,/原因缺档 · 1 只/);assert.match(html,/近 12 日未涨停 · 1 只/);
+  assert.equal((html.match(/class="watch-reason-divider"/g)||[]).length,3);
+  assert.equal((html.match(/class="watch-stock-row"/g)||[]).length,4);
+  assert.equal((html.match(/<details class="row-reason"/g)||[]).length,1);
+  assert.match(html,/class="watch-stage-quiet"/);
+  assert.doesNotMatch(html,/class="signal-badge"/);
+  stocks[2].reasonOverlay.manualNotes=[{reason:'本地核验'}]; env.served=true;
+  run("watchReason='status:missing';renderWatchRows(pool,undefined,12)");
+  assert.match($('watch-rows').innerHTML,/原因缺档 · 1 只.*<details.*本地核验/s);
+  run("watchReason='';renderWatchRows(pool,undefined,null)");
+  assert.match($('watch-rows').innerHTML,/近期未涨停 · 1 只/);
+});
+
+function reasonDisclosureFixture(day,symbol,summary) {
+  const body=new Element('P',summary), status=new Element('SMALL'), retry=new Element('BUTTON');
+  const detail={dataset:{reasonDay:day,reasonSymbol:symbol},open:true,isConnected:true,
+    querySelector:selector=>({'[data-reason-body]':body,'[data-reason-status]':status,'[data-reason-retry]':retry})[selector]};
+  return {detail,body,status,retry};
+}
+
+test('watch loads full evidence on expansion for its actual limit day, replaces the summary and reuses the open row',async()=>{
+  const {run,$,env}=load('watch.js');
+  const day='2026-12-10',symbol='sh601579',summary='摘要前缀';
+  env.selected=()=>({date:'2026-12-11'});env.served=true;
+  env.stock={symbol,reasonOverlay:{status:'ok',recentLimitDay:day,tags:['白酒'],summary,source:'扶摇'}};
+  const {detail,body,retry,status}=reasonDisclosureFixture(day,symbol,summary);
+  const text=summary+'。'+'保留正文。'.repeat(80)+'\n\n第二段 <script>作为普通文本显示</script>。';
+  const calls=[];let finish;
+  env.workbenchRequest=route=>{calls.push(route);return new Promise(resolve=>{finish=resolve})};
+  const html=run('watchReasonDisclosure(stock,5)');
+  assert.match(html,/data-reason-day="2026-12-10" data-reason-symbol="sh601579"/);
+  assert.equal(calls.length,0);
+  detail.open=false;
+  const toggle=()=>$('watch-rows').listeners.toggle({target:detail});
+  await toggle();assert.equal(calls.length,0);
+  detail.open=true;const waiting=toggle();await toggle();
+  assert.deepEqual(calls,['/reason-text?day=2026-12-10&symbol=sh601579']);
+  assert.equal(body.textContent,summary);assert.match(status.textContent,/正在读取/);
+  finish({day,symbol,status:'ok',body:text,summary});await waiting;
+  assert.equal(body.textContent,text);assert.equal(body.innerHTML,undefined);
+  assert.match(status.textContent,/全文/);assert.equal(retry.hidden,true);
+  detail.open=false;await toggle();detail.open=true;await toggle();assert.equal(calls.length,1);
+});
+
+test('watch evidence preserves the summary on a failed or missing body, supports retry and ignores detached responses',async()=>{
+  const {$,env}=load('watch.js');env.served=true;
+  const day='2026-12-09',symbol='sh601579',summary='短摘要';
+  const {detail,body,retry,status}=reasonDisclosureFixture(day,symbol,summary);
+  const toggle=()=>$('watch-rows').listeners.toggle({target:detail});
+  const clickRetry=()=>$('watch-rows').listeners.click({target:{closest:s=>s==='[data-reason-retry]'?retry:detail}});
+  env.workbenchRequest=async()=>{throw Error('timeout')};await toggle();
+  assert.equal(body.textContent,summary);assert.match(status.textContent,/失败/);assert.equal(retry.hidden,false);
+  env.workbenchRequest=async()=>({day,symbol,status:'missing',body:null,summary:'归档简析'});
+  await clickRetry();assert.equal(body.textContent,'归档简析');assert.match(status.textContent,/全文暂缺/);
+  let finish;env.workbenchRequest=()=>new Promise(resolve=>{finish=resolve});
+  const stale=clickRetry();detail.isConnected=false;finish({day,symbol,status:'ok',body:'已切换交易日'});await stale;
+  assert.equal(body.textContent,'归档简析');
+});
+
+test('online watch rows with only official tags stay plain and never request full text',async()=>{
+  const {run,$,env}=load('watch.js');let calls=0;
+  env.served=true;env.workbenchRequest=async()=>{calls++};
+  env.stock={symbol:'sh601579',reasonOverlay:{status:'ok',recentLimitDay:'2026-12-10',tags:['白酒'],summary:'  '}};
+  const html=run('watchReasonDisclosure(stock,5)');
+  assert.match(html,/白酒/);assert.doesNotMatch(html,/<details|data-reason-day|data-reason-retry/);
+  env.stock.reasonOverlay.manualNotes=[{reason:'人工核验'}];
+  const noteOnly=run('watchReasonDisclosure(stock,5)');
+  assert.match(noteOnly,/<details.*人工核验/s);assert.doesNotMatch(noteOnly,/data-reason-day|data-reason-retry/);
+  await $('watch-rows').listeners.toggle({target:{open:true,dataset:{}}});assert.equal(calls,0);
+});
+
+test('exported watch rows label the offline summary, expose no private notes and make no full-text request',async()=>{
+  const {run,$,env}=load('watch.js');let calls=0;
+  env.workbenchRequest=async()=>{calls++};
+  env.stock={symbol:'sh601579',reasonOverlay:{status:'ok',recentLimitDay:'2026-12-10',summary:'公开摘要',manualNotes:[{summary:'私人笔记'}]}};
+  const html=run('watchReasonDisclosure(stock,5)');
+  assert.match(html,/离线摘要/);assert.equal((html.match(/公开摘要/g)||[]).length,1);
+  assert.doesNotMatch(html,/data-reason-day|data-reason-retry|私人笔记/);
+  const {detail}=reasonDisclosureFixture('2026-12-10','sh601579','公开摘要');
+  await $('watch-rows').listeners.toggle({target:detail});assert.equal(calls,0);
+});
+
+test('Fuyao settings keep credentials out of DOM status and pass the configured lookback to the collector',async()=>{
+  const {run,$,env}=load();const calls=[];
+  $('hithink-form').querySelector=()=>null;$('reason-scan-days').reportValidity=()=>true;
+  env.ctx={$,esc:String,days:()=>['最近归档日'],request:async(path,body)=>{
+    calls.push([path,body]);return path==='/hithink-status'?{configured:false,message:'请配置',lookbackTradingDays:11,job:{state:'idle'}}:
+      path==='/hithink-key'?{configured:true,message:'验证成功'}:{state:'done',message:'完成'};
+  },refresh:async()=>{}};
+  run(fs.readFileSync(path.join(__dirname,'../web/scripts/reason-controls.js'),'utf8').replace('export function','function'));
+  run("mount('settings',ctx)");await new Promise(r=>setImmediate(r));
+  assert.equal($('reason-scan-days').value,11);
+  $('hithink-key').value='fixture-only';await $('hithink-form').onsubmit({preventDefault(){},submitter:{value:'save'}});
+  assert.equal(calls.at(-1)[0],'/hithink-key');assert.equal(calls.at(-1)[1].remember,true);
+  assert.equal($('hithink-key').value,'');assert.doesNotMatch($('hithink-status').textContent,/fixture-only/);
+  await $('reason-scan').onclick();assert.deepEqual(JSON.parse(JSON.stringify(calls.at(-1))),['/reasons-collect',{day:'最近归档日',lookback:11}]);
+});
+
+test('manual imports are bound to the displayed archive and offline evidence never renders private notes',async()=>{
+  const {run,$,env}=load('board-review.js');let saved,refreshed=0;
+  const day='归档日',note={sourceLabel:'开盘啦',reason:'独有私注'};
+  assert.equal(run("manualReasonNotes([{sourceLabel:'开盘啦',reason:'独有私注'}])"),'');
+  env.served=true;env.ctx={$,esc:String,formatReviewTime:run('formatReviewTime'),frame:()=>({date:day,limitReasons:{allowManualImport:true,manualNotes:[note]}}),
+    request:async(path,body)=>{saved=[path,body];return {count:1};},refresh:async()=>{refreshed++;}};
+  run(fs.readFileSync(path.join(__dirname,'../web/scripts/reason-controls.js'),'utf8').replace('export function','function'));
+  run("mount('import',ctx)");
+  assert.match($('reason-import-list').innerHTML,/手工导入 · 开盘啦.*独有私注/);
+  $('reason-import-text').value='test';await $('reason-import-form').onsubmit({preventDefault(){}});
+  assert.deepEqual(JSON.parse(JSON.stringify(saved)),['/manual-theme-notes',{day,action:'save',text:'test'}]);assert.equal(refreshed,1);
+});
+
+test('reason timestamps use Shanghai minutes and include the year only across Shanghai years',()=>{
+  const {run,env}=load('board-review.js');
+  const ref='2026-01-01T00:00:00+08:00';
+  env.ref=ref;
+  assert.equal(run("formatReviewTime('2025-12-31T16:15:32.367412Z',ref)"),'01-01 00:15');
+  assert.equal(run("formatReviewTime('2025-12-31T15:59:59Z',ref)"),'2025-12-31 23:59');
+  assert.equal(run("formatReviewTime('2026-01-01 11:12:13',ref)"),'01-01 11:12');
+  assert.equal(run("formatReviewTime('invalid ISO timezone',ref)"),'');
+  assert.equal(run("formatReviewTime(null,ref)"),'');
+  env.served=true;
+  const body=run("evidenceMarkup({capturedAt:'2026-12-10T16:12:56.123456Z',manualNotes:[{sourceLabel:'笔记',updatedAt:'2024-12-30T23:41:22+08:00'}]})");
+  assert.match(body,/12-11 00:12/);assert.match(body,/2024-12-30 23:41/);assert.doesNotMatch(body,/T\d\d:|\+08:00/);
+});
+
+test('settings credentials have distinct headings and reason notes default to a compact disclosure',()=>{
+  const template=name=>fs.readFileSync(path.join(__dirname,'../web/templates',name),'utf8');
+  assert.match(template('reason_settings.html'),/<section[^>]*aria-labelledby="reason-settings-title"[\s\S]*?<h2 id="reason-settings-title">同花顺扶摇 API/);
+  assert.match(template('index.html'),/<section[^>]*aria-labelledby="feishu-config-title"[\s\S]*?<h2[^>]*>飞书推送配置<\/h2>[\s\S]*?<form id="feishu-form"/);
+  const notes=template('reason_import.html');
+  assert.match(notes,/<details id="reason-import"[^>]*>\s*<summary>导入外部复盘备注<\/summary>/);
+  assert.doesNotMatch(notes,/<details[^>]*\bopen\b/);
+  const css=fs.readFileSync(path.join(__dirname,'../web/styles/panels.css'),'utf8');
+  assert.match(css,/:is\(\.reason-rank,\.reason-rank-head\)>:nth-child\(2\)\s*\{text-align:right/);
+  assert.match(css,/#detail-feed \.seat-detail-scroll[^}]*padding-inline-end:/);
 });
