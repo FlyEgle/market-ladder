@@ -506,6 +506,9 @@ class ArchiveTests(unittest.TestCase):
         self.db = connect_sqlite(self.path)
         self.addCleanup(self.db.close)
         initialize(self.db)
+        landscape = patch.object(c, "start_us_landscape")
+        landscape.start().return_value.report.return_value = {"state": "error", "count": 0}
+        self.addCleanup(landscape.stop)
         for name, value in (("regulator_events",{"state":"ok","rows":[]}),("overnight_sectors",{"state":"ok","rows":[]}),
                             ("research_notices",[])):
             started = patch.object(c,name,return_value=value)
@@ -832,6 +835,21 @@ class ArchiveTests(unittest.TestCase):
         self.assertIsNone(store.state(self.db,TARGET,"evening_done"))
         self.assertFalse(store.candidates(self.db,TARGET))
         self.assertIn(("scan","evening",150),list(schedule.scheduled(self.db,at(21,30))))
+
+    def test_optional_landscape_is_recorded_only_after_domestic_draft_commit(self):
+        dates = [(DAY-dt.timedelta(days=count)).isoformat() for count in range(20,0,-1)] + [TARGET]
+        def after_commit(db,key,phase,scan,cutoff):
+            self.assertFalse(db.in_transaction)
+            self.assertEqual(store.state(db,key,phase)["rows"], [stock()])
+        with patch.object(c,"bao_connection"), patch.object(c,"calendar",return_value=dates), \
+                patch.object(c,"clock",return_value=at(9,19,59)), \
+                patch.object(c,"cninfo",return_value=([],{"state":"ok"})), \
+                patch.object(c,"cls_electric",return_value=([],{"state":"ok"})), \
+                patch.object(c,"overseas",return_value={"state":"ok","rows":[]}), \
+                patch.object(c,"select",return_value=([stock()],False,[],[])), \
+                patch.object(c,"record_landscape",side_effect=after_commit) as optional:
+            c.scan(self.db,DAY,"0915",set())
+        optional.assert_called_once()
 
     def test_manual_intraday_and_overrun_preserve_earlier_draft(self):
         dates = [(DAY-dt.timedelta(days=count)).isoformat() for count in range(20,0,-1)] + [TARGET]

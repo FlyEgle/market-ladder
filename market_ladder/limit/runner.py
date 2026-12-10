@@ -161,10 +161,14 @@ def run_day(path,db,day,*,parent=None,close_only=False):
                 batch = []
                 if not close_only:
                     if mode=="auction":
-                        batch,auction_left = auction_left[:BATCH],auction_left[BATCH:]
+                        width = 2 * BATCH if books.parallel else BATCH
+                        batch,auction_left = auction_left[:width],auction_left[width:]
                     else:
                         core = watched | radar.rows.keys() | radar.floor_rows.keys() | radar.provider_down | radar.down
                         batch = ring.batch(mono, radar.hot, books.feed.tdx is not None, core)
+                        if len(batch) == BATCH and books.parallel:
+                            # Ask the same ring for already-due work. Never advance its clock.
+                            batch += ring.batch(mono, radar.hot, True, core)
                 if batch:
                     for q in books.batch(batch,day):
                         received = time.time()
@@ -194,7 +198,7 @@ def run_day(path,db,day,*,parent=None,close_only=False):
         finally:
             books.stop.set()
             executor.shutdown(wait=True, cancel_futures=True)
-            books.feed.close()
+            books.close()
             source.http.close()
 
 

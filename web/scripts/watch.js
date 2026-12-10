@@ -20,7 +20,8 @@ const rotationView = {day:'', group:'', page:0, mode:'重点信号', busy:false}
 const rotationValue = (n,field) => !Number.isFinite(n) ? '·' :
   field==='relVolRatio' ? n.toFixed(2)+'×' : field==='ma20Breadth' ? (100*n).toFixed(0)+'%' : n.toFixed(2)+'%';
 
-const rotationStates = ['重点信号','承接确认','潜伏异动','全部'];
+const curatedMode = '精选产业篮子';
+const rotationStates = ['重点信号','承接确认','潜伏异动',curatedMode,'全部'];
 const stateRank = g => g.state==='承接确认' ? 0 : g.state==='潜伏异动' ? 1 : 2;
 const badgeTone = s => s==='承接确认' ? 'hot' : s==='潜伏异动' ? 'warm' : 'neutral';
 const stateBadge = s => '<span class="signal-badge" data-tone="'+badgeTone(s)+'">'+esc(s==='UNKNOWN'?'覆盖不足':s)+'</span>';
@@ -34,19 +35,73 @@ function coreCards(group, pool) {
     ' 只核心股 '+stateBadge(group.state)+'</h3>'+
     (canAdd && top.length?'<button type="button" class="reset action-primary" data-rotation-add="" '+
       (top.every(matches)?'disabled':'')+'>前 3 只加入次日观察池</button>':'')+'</div>';
-  return header+'<div class="rotation-core-list">'+group.members.map(m=>{
+  const registry=group.registryMembers || [];
+  const roster=group.researchOnly ? '<details class="curated-roster"><summary>研究成分 '+registry.length+
+    ' 只 · 当日可计量 '+(group.covered ?? 0)+' 只 · 名单版本 '+esc(group.membersVersion)+'</summary>'+
+    '<div class="table-wrap"><table><thead><tr><th>股票</th><th>角色</th><th>业务节点</th></tr></thead><tbody>'+
+    registry.map(m=>'<tr><td>'+esc(m.name)+' '+esc(m.code)+'</td><td>'+esc(m.roleLabel || m.role)+'</td><td>'+
+      esc(m.nodeLabel || m.node)+'</td></tr>').join('')+'</tbody></table></div></details>' : '';
+  const note=group.coverageNote?'<p class="panel-note">'+esc(group.coverageNote)+'</p>':'';
+  return header+note+'<div class="rotation-core-list">'+group.members.map(m=>{
     const member=matches(m), held=stocks.has(m.symbol);
     const action=member?'已入本篮子':held?'已在观察池 · 关联本篮子':'加入次日观察池';
     return '<article><header><strong>'+esc(m.name)+' <small>'+esc(m.code)+'</small></strong><b class="'+
       (m.change>0?'up':m.change<0?'down':'')+'">'+rotationValue(m.change,'excess')+'</b></header>'+
       '<div class="core-facts"><span>量比 '+rotationValue(m.volRatio,'relVolRatio')+'</span><span>'+
       (m.aboveMA20==null?'MA20 待补':m.aboveMA20?'MA20 上方':'MA20 下方')+'</span></div>'+
+      (m.role?'<div class="core-facts"><span>'+esc(m.roleLabel || m.role)+'</span><span>'+esc(m.nodeLabel || m.node)+'</span></div>':'')+
       (canAdd?'<button type="button" class="reset core-action" data-link="'+(held&&!member)+'" data-rotation-add="'+esc(m.code)+'" '+
         (member?'disabled':'')+'>'+action+'</button>':'')+'</article>';
-  }).join('')+'</div>';
+  }).join('')+'</div>'+roster;
 }
 
+let qualificationSelected = false;
+let qualificationModule;
+let qualificationSession;
+let qualificationRequest = 0;
+async function renderQualification(session, force=false) {
+  if (!served || !qualificationSelected || !$('rotation-panel').open || !session?.date) return;
+  if (!force && qualificationSession === session) return;
+  qualificationSession = session;
+  const version = ++qualificationRequest, host = $('qualification-results');
+  $('qualification-search').oninput = null;
+  $('qualification-collect').disabled = true;
+  $('qualification-collect').onclick = null;
+  $('qualification-observation').hidden = true;
+  $('qualification-action-status').textContent = '';
+  $('qualification-hints').textContent = '';
+  host.textContent = '正在读取所选交易日的资格证据…';
+  $('qualification-meta').textContent = '';
+  try {
+    qualificationModule ||= import('/assets/qualification.js').catch(error=>{qualificationModule=null;throw error;});
+    const [module, report] = await Promise.all([qualificationModule,
+      workbenchRequest('/qualification?'+new URLSearchParams({day:session.date}), undefined, 30000)]);
+    if (version !== qualificationRequest) return;
+    if (report.day !== session.date) throw Error('返回的归档日期与所选日期不一致');
+    module.showQualifications(report, $, esc, {
+      request: workbenchRequest,
+      current: () => version === qualificationRequest && qualificationSelected && selected()?.date === report.day,
+      reload: () => renderQualification(session, true)
+    });
+  } catch(error) {
+    if (version === qualificationRequest) host.textContent = '资格卡读取失败，点击「重新核验」可重试。'+error.message;
+  }
+}
+$('qualification-switch')?.addEventListener('click', event=>{
+  const view = event.target.closest('[data-rotation-view]')?.dataset.rotationView;
+  if (!view || !['matrix','qualification'].includes(view)) return;
+  qualificationSelected = view === 'qualification';
+  if (!qualificationSelected) { qualificationRequest++; qualificationSession=null; }
+  $('rotation-standard-view').hidden = qualificationSelected;
+  $('qualification-view').hidden = !qualificationSelected;
+  $('rotation-matrix-tab').setAttribute('aria-pressed', String(!qualificationSelected));
+  $('rotation-qualification-tab').setAttribute('aria-pressed', String(qualificationSelected));
+  renderRotation(selected());
+});
+$('qualification-refresh')?.addEventListener('click', ()=>renderQualification(selected(), true));
+
 function renderRotation(session) {
+  if (qualificationSelected) {renderQualification(session);return;}
   const rotation=session?.clusterRotation, groups=rotation?.clusters || [];
   const windowDays=(rotation?.dates || []).slice(-15);
   const archived=new Set(rotation?.archivedDates || windowDays);
@@ -70,14 +125,16 @@ function renderRotation(session) {
     (rotation.origin==='archive-replay'?' · 按当日归档回算':'') : '该交易日暂无动态篮子归档';
   if (!$('rotation-panel').open) return;
   const mode=rotationView.mode, focus=mode==='重点信号';
-  const matchesMode=(g,m)=>m==='全部' || (m==='重点信号'?stateRank(g)<2:g.state===m);
+  const matchesMode=(g,m)=>m===curatedMode ? g.key.startsWith('curated:') :
+    m==='全部' || (m==='重点信号'?stateRank(g)<2:g.state===m);
   $('rotation-filters').innerHTML=rotationStates.map(m=>'<button type="button" class="reset" data-rotation-mode="'+m+
     '" aria-pressed="'+(mode===m)+'">'+m+' ('+groups.filter(g=>matchesMode(g,m)).length+')</button>').join('');
   const query=$('rotation-search').value.trim();
   const filtered=groups.filter(g=>matchesMode(g,mode) && (g.name.includes(query) || basketName(g).includes(query)));
   filtered.sort((a,b)=>(focus ? stateRank(a)-stateRank(b) : 0) ||
     (b.excess ?? -Infinity)-(a.excess ?? -Infinity) || a.key.localeCompare(b.key));
-  const size=focus?Math.max(1,filtered.length):20, pages=Math.max(1,Math.ceil(filtered.length/size));
+  const size=focus || mode===curatedMode ? Math.max(1,filtered.length) : 20;
+  const pages=Math.max(1,Math.ceil(filtered.length/size));
   rotationView.page=Math.max(0,Math.min(rotationView.page,pages-1));
   $('rotation-count').textContent=filtered.length+' 个板块'+(pages>1?' · '+(rotationView.page+1)+' / '+pages:'');
   $('rotation-prev').hidden=$('rotation-next').hidden=pages<=1;
@@ -139,6 +196,7 @@ for (const [id,delta] of [['rotation-prev',-1],['rotation-next',1]]) $(id).addEv
 
 function renderWatch(session) {
   renderRotation(session);
+  if (typeof showWatchDirections === 'function') showWatchDirections(session);
   const pool = session?.observation;
   $('watch-date').textContent = pool ? '盯盘日 ' + pool.targetDate + ' · ' + pool.stocks.length + ' 只（已去重）' +
     (pool.roles?.includes('产业潜伏核心') ? ' · 产业潜伏核心 '+pool.stocks.filter(s=>hasWatchRole(s,clusterRole)).length+' 只' :

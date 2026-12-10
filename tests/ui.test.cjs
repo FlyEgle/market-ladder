@@ -1478,3 +1478,300 @@ test('watch archive drilldown uses the selected historical day; latest pool open
   run('detail(stock.symbol,undefined,data[0])');
   assert.equal(day,'2026-12-10');
 });
+
+test('live minute refresh repaints the selected K period, recalculates MA and removes obsolete live flags',async()=>{
+  const {run,$,env,timers}=load('stock-dialog.js','stock-chart.js');
+  $('detail').open=true;
+  const today='2026-12-10';
+  const rows=[1,2,3,4,5].map(n=>['2026-12-0'+n,10,10,10,10,100]);
+  env.oldRows=rows;
+  run(`chartState.stock={symbol:'sz002642'};chartState.data={week:oldRows,day:oldRows,year:oldRows,
+    adjustment:'2',movingAverages:{week:{'5':[1,1,1,1,1]}}};chartState.period='week';
+    chartState.detailVersion=3;showChartRange=()=>{};paintMarketChart=()=>{};canvas.classList={toggle(){}};
+    chartAverages();scheduleMinuteRefresh(chartState.stock,'2026-12-10',3)`);
+  let url;
+  env.fetch=async path=>{url=new URL('http://local'+path);return {ok:true,json:async()=>({
+    day:[...rows,[today,12,12,12,12,40]],week:[...rows.slice(0,4),[today,10,12,10,12,140]],
+    adjustment:'2',movingAverages:null,klineLive:true,chartDay:today,intradayDay:today,
+    intraday:[['1130',12,11,40]],intradayRefresh:true})};};
+  await timers.shift().call();
+  assert.equal(url.searchParams.get('klines'),'1');
+  assert.equal(run("chartAverages()['5'].at(-1)"),10.4);
+  assert.match($('chart-note').textContent,/含今日盘中动态 K 线（未收盘）.*历史段为 BaoStock 前复权/);
+  env.fetch=async()=>({ok:true,json:async()=>({day:rows,week:rows,year:rows,klineLive:false,
+    klineLiveSkipped:'今日除权待盘后复权',intraday:[['1130',8,8,100]],intradayDay:today,intradayRefresh:false})});
+  await timers.shift().call();
+  assert.match($('chart-note').textContent,/今日除权待盘后复权/);
+  assert.doesNotMatch($('chart-note').textContent,/含今日盘中动态/);
+  assert.equal(run("chartAverages()['5'].at(-1)"),10);
+});
+
+test('discovery previews the configured number of directions and can prefill a remaining one without saving', () => {
+  const host={dataset:{},querySelector:()=>({open:true})};
+  const {env,run}=load({'watch-directions':host},'directions.js');
+  const proposals=['光互联','运输设备','检测'].map((name,i)=>({name,kind:'concept',memberCount:i+1,change:2,excess:1,
+    volumeRatio:1.5,limitCount:i,historyDays:2,priorPositiveDays:1,keywords:[],symbols:['600000']}));
+  env.report={day:'2026-12-10',status:'READY',previewLimit:1,proposals};
+  run('showWatchDirections({directionDiscovery:report})');
+  assert.match(host.innerHTML,/查看其余 2 个方向/);
+  assert.doesNotMatch(host.innerHTML,/预填产业簇/);
+  env.served=true;
+  run('showWatchDirections({directionDiscovery:report})');
+  assert.match(host.innerHTML,/<details class="direction-more" open>/);
+  host.onclick({target:{closest:()=>({dataset:{directionIndex:'2'}})}});
+  assert.equal(env.location.hash,'#settings');
+  assert.equal(run('pendingDirectionDraft.proposal.name'),'检测');
+});
+
+test('prefilling a discovered cluster opens a draft with its uncovered codes and sends only a preview',async()=>{
+  const calls=[];
+  const {run,$,env,timers}=extensionHarness(async(route,body)=>{
+    if(body)calls.push(body.action);
+    if(route==='/system-health')return {radar:{},sprite:{},catalyst:{},feishu:{group:{}},storage:{tables:{}}};
+    return {clusters:[],stocks:[],preview:{matched:1}};
+  });
+  $('ops-name').focus=()=>{};
+  env.research={draft:{proposal:{name:'先进检测',keywords:[],symbols:['600000']},day:'2026-12-10'},render(){}};
+  await run("mount('settings',findElement,String,api,undefined,research)");
+  assert.equal($('ops-name').value,'先进检测');
+  assert.equal($('ops-symbols').value,'600000');
+  assert.equal($('ops-words').value,'');
+  assert.deepEqual(calls,[]);
+  await timers.pop().call();
+  assert.deepEqual(calls,['preview']);
+});
+
+test('US research retains existing sector cards, renders configured A-share mappings and missing macro values', () => {
+  const {run,$,env}=load('catalyst.js');
+  env.context={session:'已收盘交易日',style:'UNKNOWN',groups:[{name:'海外电网',available:1,total:2,
+    change:null,status:'MISSING',aShareTopics:['电源设备']}],macro:[{name:'美债收益率',status:'MISSING'}]};
+  env.original={title:'原板块卡',session:'当日',provider:'腾讯',change:1,relative:1};
+  run('paintResearch({usLandscape:context,usSectors:[original]})');
+  assert.match($('catalyst-us-sectors').innerHTML,/原板块卡.*海外电网.*数据不足.*电源设备/);
+  assert.match(run('landscapeMacro(context)'),/待确认.*美债收益率.*缺数据/);
+  run('context.groups.push({...context.groups[0],name:"动态新增组"});paintResearch({usLandscape:context})');
+  assert.match($('catalyst-us-sectors').innerHTML,/动态新增组/);
+});
+
+test('curated filter counts actual baskets and shows version, roles and business nodes even without market coverage',()=>{
+  const {run,$,env}=load('watch.js');
+  const member={code:'600001',name:'样例股份',role:'core',roleLabel:'核心',node:'optical_module',nodeLabel:'光模块'};
+  const research={key:'curated:optics',name:'光产业链',researchOnly:true,covered:0,state:'UNKNOWN',
+    members:[],registryMembers:[member],membersVersion:'2026-01-16',history:[],coverageNote:'有效历史样本不足'};
+  const standard={key:'industry:光学',name:'光学',state:'观察',members:[],history:[]};
+  env.session={date:'2026-01-20',clusterRotation:{dates:[],clusters:[standard,research]}};
+  env.selected=()=>env.session;
+  $('rotation-panel').open=true;
+  run('renderRotation(selected())');
+  $('rotation-filters').listeners.click({target:{closest:()=>({dataset:{rotationMode:'精选产业篮子'}})}});
+  const count=env.session.clusterRotation.clusters.filter(r=>r.researchOnly).length;
+  assert.ok($('rotation-filters').innerHTML.includes('精选产业篮子 ('+count+')'));
+  assert.match($('rotation-members').innerHTML,/有效历史样本不足.*研究成分 1 只.*2026-01-16.*样例股份.*核心.*光模块/s);
+  assert.doesNotMatch($('rotation-matrix').innerHTML,/industry:光学/);
+});
+
+test('a landscape-only preview keeps domestic candidates visibly pending', () => {
+  const {run}=load('catalyst.js');
+  assert.match(run('catalystEmpty({usLandscapeReady:true,draftReady:false})'),/国内催化候选仍待预扫/);
+  assert.doesNotMatch(run('catalystEmpty({usLandscapeReady:false})'),/隔夜行情已采集/);
+  assert.match(run("catalystEmpty({usLandscapeReady:true,draftReady:true,collection:{state:'ok'}})"),/暂无符合条件的催化标的/);
+});
+
+function privateLedgerHarness(resource,report) {
+  const calls=[], fields=new Map(), fixture=load();
+  const {env,$,run}=fixture;
+  const field=name=>{
+    if(!fields.has(name))fields.set(name,{value:'',dataset:{}});
+    return fields.get(name);
+  };
+  $('judgments-form').elements=$('trade-outcomes-form').elements={namedItem:field};
+  field('scope').value='market';field('rule').value='direction';
+  env.FormData=class {entries(){return [...fields].map(([k,v])=>[k,v.value]);}[Symbol.iterator](){return this.entries()[Symbol.iterator]();}};
+  env.crypto={randomUUID:()=>'8c857d76-8371-46ed-a605-63546cc11e34'};
+  env.window.confirm=()=>true;
+  env.api=async(route,body,timeout,method)=>{
+    calls.push({route,body:body&&JSON.parse(JSON.stringify(body)),method});
+    return report;
+  };
+  run(fs.readFileSync(path.join(__dirname,'../web/scripts/ledgers.js'),'utf8').replace('export async function','async function'));
+  return {...fixture,calls,field,open:()=>run("showLedger('"+resource+"',$,esc,api)")};
+}
+
+test('private sales ledger loads on expansion and renders actual horizons, denominators and unavailable outcomes',async()=>{
+  const horizon=[2,7];
+  const report={horizons:horizon,asOf:'2026-12-10',neutralBandPct:1,minSamples:3,rows:[{id:7,day:'2026-12-08',code:'600000',
+    name:'样例',basis:'exit_price',referencePrice:10,exitReason:'复盘',results:{2:{status:'avoided',returnPct:-4,day:'2026-12-10'},7:{status:'unknown'}}}],
+    summary:{2:{n:1,avoided:1,opportunity:0,neutral:0,meanReturn:-4,pending:0,unknown:0},7:{n:0,avoided:0,opportunity:0,neutral:0,meanReturn:null,pending:0,unknown:1}}};
+  const {calls,$,open,field}=privateLedgerHarness('trade-outcomes',report);
+  assert.equal(calls.length,0);
+  await open();
+  const table=$('trade-outcomes-tables').innerHTML;
+  for(const n of horizon)assert.ok(table.includes('T+'+n));
+  assert.doesNotMatch(table,/T\+5/);
+  assert.match(table,/已结算 n.*样本较少.*100.00%/s);
+  assert.match(table,/规避回撤.*实际卖价.*-4.00%.*行情不足/s);
+  field('exit_price').value='10.25';field('code').value='600000';
+  await $('trade-outcomes-form').onsubmit({preventDefault(){}});
+  assert.equal(calls.at(-1).body.exit_price,10.25);
+  assert.ok(calls.at(-1).body.request_id);
+  await $('trade-outcomes-tables').onclick({target:{closest:()=>({dataset:{delete:'7'}})}});
+  assert.deepEqual(calls.at(-1),{route:'/trade-outcomes?id=7',method:'DELETE',body:undefined});
+});
+
+test('judgment presets accept a typed horizon, distinguish custom standards and show per-author settled n',async()=>{
+  const s={n:1,hitRate:100,hit:1,miss:0,neutral:0,sameDayN:1,backfilledN:0,sameDayHitRate:100};
+  const report={timeframes:[2,8],asOf:'2026-12-10',bandPct:1,minSamples:4,marketTarget:'sz399001',
+    sectorTargets:[{name:'设备',key:'concept:设备'}],summary:{user:s,ai:{...s,n:0,hit:0,hitRate:null,sameDayN:0,sameDayHitRate:null}},rows:[]};
+  const {calls,$,open,field}=privateLedgerHarness('judgments',report);
+  await open();
+  assert.match($('judgments-content').innerHTML,/list="judgment-timeframes".*任意正整数/);
+  assert.match($('judgments-tables').innerHTML,/个人.*100.00%.*AI/s);
+  assert.equal(field('target').value,'sz399001');
+  field('scope').value='sector';$('judgments-form').onchange();
+  assert.equal(field('target').readOnly,false);
+  assert.match($('judgment-targets').innerHTML,/concept:设备/);
+  field('target').value='concept:设备';field('timeframe_days').value='37';
+  field('rule').value='text';$('judgments-form').onchange();
+  assert.equal(field('criteria').required,true);
+  field('criteria').value='下周订单公告确认';field('reasoning').value='人工跟踪';
+  await $('judgments-form').onsubmit({preventDefault(){}});
+  assert.equal(calls.at(-1).body.timeframe_days,'37');
+  assert.equal(calls.at(-1).body.criteria,'下周订单公告确认');
+  assert.equal(field('reasoning').value,'');
+});
+
+test('recording an optional holding sale preserves input on failure and refreshes the open ledger after success',async()=>{
+  const {run,$,env}=load(), calls=[];
+  const h={symbol:'sz000001',name:'测试股票',code:'000001'};
+  let fail=true,updates=0;
+  env.api=async(route,body)=>{
+    if(!body)return {stocks:[h]};
+    calls.push(JSON.parse(JSON.stringify(body)));
+    if(fail)throw Error('交易日无效');
+    return {stocks:[]};
+  };
+  let nonce=0;
+  env.crypto={randomUUID:()=>'sale-'+ ++nonce};
+  env.updated=()=>{updates++;};
+  $('holding-exit-form').reset=()=>{};$('holding-exit-price').focus=()=>{};
+  run(fs.readFileSync(path.join(__dirname,'../web/scripts/holdings.js'),'utf8').replace('export function','function'));
+  await run('mountHoldings($,esc,api,()=>({}),null,updated)()');
+  await $('holding-list').onclick({target:{closest:()=>({dataset:{recordExit:'000001'}})}});
+  assert.equal($('holding-exit-form').hidden,false);
+  $('holding-exit-price').value='10.3';$('holding-exit-reason').value='按计划退出';$('holding-exit-day').value='2026-12-10';
+  await $('holding-exit-form').onsubmit({preventDefault(){}});
+  assert.equal($('holding-exit-form').hidden,false);assert.equal(updates,0);
+  assert.equal($('holding-exit-reason').value,'按计划退出');
+  fail=false;
+  await $('holding-exit-form').onsubmit({preventDefault(){}});
+  assert.deepEqual(calls.at(-1),{action:'remove',code:'000001',exit_day:'2026-12-10',exit_price:10.3,exit_reason:'按计划退出',request_id:'sale-1'});
+  assert.deepEqual(calls[0],calls[1]);
+  assert.equal(updates,1);assert.equal($('holding-exit-form').hidden,true);
+});
+
+test('qualification cards show measured breadth, a genuine zero and missing flow separately; search preserves downgrade evidence',()=>{
+  const {$,run,env}=load();
+  run(fs.readFileSync(path.join(__dirname,'../web/scripts/qualification.js'),'utf8').replace('export function','function'));
+  const card={key:'a', name:'算力样例',level:'研究登记',statusLevel:'WATCH',status:'UNKNOWN',coreCount:3,membersVersion:'样例版本',
+    levels:[{label:'WATCH',status:'UNKNOWN'}],items:[
+      {key:'maBreadth',label:'均线广度',value:66.67,unit:'%',status:'PASS',rule:'有效核心成员'},
+      {key:'maBias',label:'均线乖离',value:0,unit:'%',status:'FAIL',reason:'实测零偏离'},
+      {key:'flowStreak',label:'连续流入',value:null,unit:'天',status:'UNKNOWN',reason:'资金档缺失'}]};
+  env.frame={day:'样例交易日',version:'v-test',exitHints:{corePct:60,tradingPct:40},
+    cards:[card,{...card,key:'b',name:'散热样例',downgrade:{from:'82',to:'73',reasons:['广度未达标']}}]};
+  run('showQualifications(frame,$,esc)');
+  const html=$('qualification-results').innerHTML;
+  assert.match(html,/均线广度 <b>66.67%/);assert.match(html,/均线乖离 <b>0%/);
+  assert.match(html,/未取得/);assert.match(html,/UNKNOWN · 证据不足/);
+  assert.match(html,/实测零偏离/);assert.match(html,/降级复核 · 82 → 73.*广度未达标/s);
+  assert.match($('qualification-meta').textContent,/v-test.*60%.*40%/);
+  $('qualification-search').value='散热';$('qualification-search').oninput();
+  assert.doesNotMatch($('qualification-results').innerHTML,/算力样例/);
+  assert.match($('qualification-results').innerHTML,/散热样例/);
+});
+
+test('qualification view loads only on demand and an older archive cannot replace current evidence',async()=>{
+  const {$,env,run}=load('watch.js');
+  const pending=[],seen=[];
+  env.served=true;env.session={date:'2026-07-03'};env.selected=()=>env.session;
+  env.fakeView={showQualifications:report=>seen.push(report.day)};
+  env.workbenchRequest=route=>new Promise(resolve=>pending.push({route,resolve}));
+  run('qualificationModule=Promise.resolve(fakeView)');
+  $('rotation-panel').open=true;
+  run('renderRotation(session)');
+  assert.equal(pending.length,0);
+  $('qualification-switch').listeners.click({target:{closest:()=>({dataset:{rotationView:'qualification'}})}});
+  assert.equal($('rotation-standard-view').hidden,true);
+  assert.equal(pending[0].route,'/qualification?day=2026-07-03');
+  env.session={date:'2026-07-06'};
+  const latest=run('renderQualification(session)');
+  pending[1].resolve({day:env.session.date});await latest;
+  pending[0].resolve({day:'2026-07-03'});await Promise.resolve();await Promise.resolve();
+  assert.deepEqual(seen,['2026-07-06']);
+  $('qualification-switch').listeners.click({target:{closest:()=>({dataset:{rotationView:'matrix'}})}});
+  assert.equal($('qualification-view').hidden,true);
+});
+
+test('qualification evidence tables are scrollable with semantic badges and display sourced observations',()=>{
+  const {$,env,run}=load();
+  run(fs.readFileSync(path.join(__dirname,'../web/scripts/qualification.js'),'utf8').replace('export function','function'));
+  env.report={day:'样例日',version:'v',manualLevels:['研究确立'],cards:[
+    {key:'curated:x',name:'资格样例',level:'WATCH',status:'UNKNOWN',items:[],levels:[],confirmedLevel:'研究确立'}],
+    observation:{day:'样例日',snapshotId:'已采集',source:'盘后采集',members:0,memberTarget:9,families:2,indices:{sz399006:1201.5},cycle:'常规震荡',warnings:['部分来源待核验']}};
+  run('showQualifications(report,$,esc)');
+  assert.match($('qualification-results').innerHTML,/class="overflow qual-table" tabindex="0"[^>]+资格核验明细/);
+  assert.match($('qualification-results').innerHTML,/研究确立.*撤销确认/s);
+  assert.match($('qualification-observation').innerHTML,/成员资金 0 \/ 9 只.*sz399006.*常规震荡/);
+  const css=fs.readFileSync(path.join(__dirname,'../web/styles/panels.css'),'utf8');
+  for(const [state,color] of Object.entries({PASS:'green',FAIL:'red',UNKNOWN:'quiet'}))
+    assert.ok(css.includes('.qual-status[data-state='+state+'] {color:var(--'+color+')'));
+});
+
+test('qualification collection waits for completion and dated confirmations are explicit, reversible and dismiss stale responses',async()=>{
+  const {$,env,run,timers}=load();
+  run(fs.readFileSync(path.join(__dirname,'../web/scripts/qualification.js'),'utf8').replace('export function','function'));
+  const day='样例日', key='curated:示例', level='本测试的自定义等级';
+  env.report={day,canCollect:true,manualLevels:[level],cards:[{key,name:'样例',level:'观察',items:[],levels:[]}]};
+  let collection='idle',current=true,reloads=0, staleResolve;
+  const calls=[];
+  env.actions={current:()=>current,reload:()=>{reloads++;},request:async(path,body)=>{
+    calls.push([path,body && JSON.parse(JSON.stringify(body))]);
+    if (path==='/qualification-collect') {
+      if(body)collection='running';
+      return {day,state:collection,message:'采集 '+collection};
+    }
+    if (!current) throw Error('无效请求');
+    if (staleResolve===null) return new Promise(resolve=>{staleResolve=resolve;});
+    return {...env.report,cards:env.report.cards.map(card=>({...card,confirmedLevel:body.action==='confirm'?level:null}))};
+  }};
+  run('showQualifications(report,$,esc,actions)');
+  await $('qualification-collect').onclick();
+  assert.deepEqual(calls.at(-1),['/qualification-collect',{day}]);
+  assert.equal($('qualification-collect').disabled,true);
+  collection='done';await timers.at(-1).call();
+  assert.equal(reloads,1);
+  const form={elements:{level:{value:level}},dataset:{qualKey:key},querySelectorAll:()=>[]};
+  const submit=value=>$('qualification-results').onsubmit({target:{closest:()=>form},preventDefault(){},submitter:{value}});
+  await submit('');
+  assert.deepEqual(calls.at(-1),['/qualification-confirm',{day,key,action:'confirm',level}]);
+  assert.match($('qualification-results').innerHTML,/撤销确认/);
+  await submit('revoke');
+  assert.deepEqual(calls.at(-1),['/qualification-confirm',{day,key,action:'revoke'}]);
+  assert.doesNotMatch($('qualification-results').innerHTML,/撤销确认/);
+  staleResolve=null;const pending=submit('');current=false;
+  staleResolve({...env.report,cards:[]});await pending;
+  assert.match($('qualification-results').innerHTML,/样例/);
+  const count=calls.length;
+  run('showQualifications({...report,canCollect:false},$,esc,actions)');
+  assert.equal($('qualification-collect').disabled,true);
+  assert.equal(calls.length,count);
+});
+
+test('seat report preserves complete net amounts inside a keyboard-scrollable table and explains anonymous history',()=>{
+  const {$,run,env}=load('review.js','stock-dialog.js');
+  env.money=n=>n==null?'—':new Intl.NumberFormat('zh-CN').format(n)+' 万';
+  run("renderSeatDetails({listed:true,seatReports:[{reason:'异动',seats:[{name:'测试营业部',buy:9900,sell:20,net:9939.28}]}]})");
+  assert.match($('detail-feed').innerHTML,/class="overflow seat-detail-scroll" tabindex="0".*<th>净额<\/th>.*9,939\.28 万/s);
+  assert.doesNotMatch(run("catalogueSeatLink({key:'x',name:'机构专用',kind:'institution',count:0})"),/<button|data-seat-key/);
+  assert.match(run("catalogueSeatLink({key:'x',name:'机构专用',kind:'institution',count:2})"),/data-seat-key="x".*查看匿名汇总披露/);
+});

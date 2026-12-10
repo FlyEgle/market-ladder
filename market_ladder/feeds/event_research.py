@@ -277,3 +277,9 @@ def overnight_sectors(now, provider_retry=None):
         errors.append("美股板块尚未全部更新至最近收盘")
     return {"state": "ok" if fresh == len(US_SECTORS) and not errors else "partial" if rows else "error",
             "count": fresh, "rows": rows, "releases": releases, "errors": errors, "providerRetry": retry}
+
+
+def start_us_landscape(now, previous=None):
+    """Launch optional US research alongside the domestic sources."""
+    from market_ladder.feeds.us_landscape import LandscapeScan
+    return LandscapeScan(now, previous)

@@ -1,0 +1,61 @@
+{
+  "kinds": [
+    "industry",
+    "concept"
+  ],
+  "minimumMembers": 5,
+  "maximumMembers": 250,
+  "minimumQuoteCoverage": 0.8,
+  "minimumMarketCoverage": 0.8,
+  "maximumCoveredShare": 0.5,
+  "minimumChange": 1.0,
+  "minimumExcess": 1.0,
+  "minimumRisingShare": 0.55,
+  "minimumVolumeRatio": 1.2,
+  "minimumLimitCount": 1,
+  "baselineDays": 5,
+  "minimumBaselineDays": 2,
+  "minimumVolumeCoverage": 0.8,
+  "continuityDays": 3,
+  "minimumPriorChange": 0,
+  "minimumPriorExcess": 0,
+  "previewLimit": 6,
+  "scoreWeights": {
+    "change": 0.3,
+    "excess": 1.0,
+    "volumeRatio": 1.0,
+    "limitShare": 8.0,
+    "continuityShare": 1.0
+  },
+  "parentChildren": {
+    "专用设备": [
+      "其他专用设备"
+    ],
+    "化学制药": [
+      "化学制剂"
+    ],
+    "元件": [
+      "印制电路板"
+    ],
+    "消费电子": [
+      "消费电子零部件及组装"
+    ],
+    "炼化及贸易": [
+      "炼油化工",
+      "其他石化",
+      "油品石化贸易"
+    ],
+    "油服工程": [
+      "油田服务",
+      "油气及炼化工程"
+    ],
+    "化学纤维": [
+      "其他化学纤维"
+    ],
+    "电网设备": [
+      "电网自动化设备",
+      "输变电设备",
+      "配电设备"
+    ]
+  }
+}

@@ -6,7 +6,7 @@ import time
 import unittest
 from contextlib import closing
 from pathlib import Path
-from threading import Event
+from threading import Barrier, Event, Lock, get_ident
 from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
@@ -178,7 +178,7 @@ class RadarBookTests(unittest.TestCase):
     def books(self, *, verify=False, engine="eltdx"):
         with patch.dict(os.environ, {"MARKET_LADDER_TDX_ENGINE": engine}):
             books = MarketBooks(Path("unused"), verify_names=verify)
-        self.addCleanup(books.feed.close)
+        self.addCleanup(books.close)
         return books
 
     def test_separate_native_connection_first_level_and_star_close_frames(self):
@@ -262,6 +262,56 @@ class RadarBookTests(unittest.TestCase):
             self.assertEqual(radar.batch([symbol], DAY)[0]["source"], "通达信")
             self.assertEqual((radar.status()["active"],radar.status()["node"],radar.errors), ("eltdx","new",0))
             self.assertEqual(tencent.call_count, 2)
+
+    def test_parallel_radar_channels_check_each_batch_and_isolate_failure(self):
+        radar = self.books()
+        native = Mock()
+        client = radar.feed.tdx = adapter.EltdxClient(native, "radar", pool_size=2)
+        codes = [f"sh{600000+i}" for i in range(160)]
+        gate, lock = Barrier(2), Lock()
+        callers = set()
+
+        def pull(batch, *, on_missing):
+            self.assertEqual(on_missing, "skip")
+            self.assertEqual(len(batch), 80)
+            with lock:
+                callers.add(get_ident())
+            gate.wait(timeout=2)  # Neither RPC may be serialized behind its sibling.
+            if batch[0] == codes[80]:
+                raise TimeoutError()
+            return [snapshot(s) for s in batch] + [snapshot(codes[80]), snapshot(codes[0])]
+
+        native.quotes.get_snapshots.side_effect = pull
+        caller = get_ident()
+        def fallback(wanted):
+            self.assertEqual(get_ident(), caller)
+            self.assertEqual(wanted, codes[80:])
+            return dict(response_rows(",".join(wanted).encode()))
+
+        with patch.object(radar.feed, "raw_tencent", side_effect=fallback), patch.object(time, "time", return_value=STAMP):
+            rows = radar.batch(codes, DAY)
+        self.assertEqual(len(callers), 2)
+        self.assertIs(radar.feed.tdx, client)
+        self.assertEqual([q["symbol"] for q in rows], codes[1:])  # definitive duplicate rejected
+        self.assertTrue(all(q["source"] == "腾讯" for q in rows[79:]))
+        self.assertTrue(all(q["source"] == "通达信" for q in rows[:79]))
+
+    def test_timed_out_rpc_keeps_one_slot_and_cannot_poison_next_result(self):
+        release = Event()
+        native = Mock()
+        client = adapter.EltdxClient(native, "radar", pool_size=2)
+        self.addCleanup(client.close)
+        def pull(symbols, **_):
+            if symbols == ["sh600000"]:
+                release.wait(3)
+            return [snapshot(symbols[0])]
+        native.quotes.get_snapshots.side_effect = pull
+        try:
+            with self.assertRaises(TimeoutError):
+                client.snapshots(["sh600000"], DAY, deadline=time.monotonic()+.02)
+            self.assertEqual([r["code"] for r in client.snapshots(["sh688787"], DAY)], ["688787"])
+        finally:
+            release.set()
 
     def test_disabled_and_legacy_radar_never_open_native_pool(self):
         with patch.object(adapter, "connect") as native, patch("market_ladder.feeds.limit_radar.connect_best") as legacy:

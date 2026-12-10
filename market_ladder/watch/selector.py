@@ -188,7 +188,7 @@ def _estimate_seals(client, incomplete, stamp):
 def cluster_candidates(db, session, quotes, unavailable, issues):
     """Select up to two verified, unsealed cores per confirmed basket."""
     groups = sorted((g for g in (session.get("clusterRotation") or {}).get("clusters", ())
-                     if g["state"] == "承接确认"),
+                     if g["state"] == "承接确认" and not g.get("researchOnly")),
                     key=lambda g: (g["excess3"] if g.get("excess3") is not None else float("-inf"),
                                    g["relVolRatio"], g["key"]), reverse=True)[:2]
     candidates = []

@@ -32,6 +32,15 @@ function seatLabels(seat) {
   return '<span class="badge">' + esc(seatType(seat.kind)) + '</span>' + seatAliasBadges(seat,'市场别名 · ');
 }
 
+function catalogueSeatLink(row) {
+  const aggregate = row.kind === 'institution' || row.kind === 'connect';
+  if (!row.key || (aggregate && !row.count))
+    return '<span>'+esc(row.name)+'</span> <small class="panel-note">汇总席位 · 暂无逐笔披露</small>';
+  return '<button class="tname" type="button" data-seat-key="'+esc(row.key)+'" aria-pressed="'+
+    (row.key===activeSeat)+'" aria-haspopup="dialog">'+esc(row.name)+'</button>'+
+    (aggregate ? ' <small class="panel-note">查看匿名汇总披露</small>' : '');
+}
+
 function setSeatView(view) {
   const catalogue = view === 'catalogue';
 
@@ -51,8 +60,7 @@ function renderSeatCatalogue() {
     (!term || [row.name, ...row.aliases.map(alias=>alias.name)].some(name=>name.toLowerCase().includes(term))));
   $('seat-count').textContent = rows.length > 100 ? '显示前 100 个 / '+rows.length+' 个' : rows.length+' 个席位';
   $('seat-catalogue-rows').innerHTML = rows.length ? rows.slice(0,100).map(row =>
-    '<tr data-selected="'+(row.key===activeSeat)+'"><td><button class="tname" type="button" data-seat-key="'+esc(row.key)+
-    '" aria-pressed="'+(row.key===activeSeat)+'" aria-haspopup="dialog">'+esc(row.name)+'</button></td><td>'+
+    '<tr data-selected="'+(row.key===activeSeat)+'"><td>'+catalogueSeatLink(row)+'</td><td>'+
     esc(seatType(row.kind))+'</td><td>'+(seatAliasBadges(row) || '—')+
     '</td><td class="num">'+value(row.count)+'</td><td>'+esc(row.last || '—')+'</td></tr>').join('')
     : '<tr><td colspan="5" class="empty">无符合条件的席位。</td></tr>';
@@ -105,7 +113,7 @@ async function openSeatHistory(key) {
   const evidence = entry.aliases.map(alias => '<li>' + esc(alias.name) +
     (alias.sourceDate ? ' · '+esc(alias.sourceDate) : '') + ' · <a href="'+esc(alias.url)+
     '" target="_blank" rel="noopener noreferrer">'+esc(alias.source)+'</a></li>').join('');
-  const note = entry.kind === 'institution' ? '以下为同名匿名席位披露，逐条保留。' : '金额为榜单披露值。';
+  const note = ['institution','connect'].includes(entry.kind) ? '此席位按匿名通道汇总。下列记录仅能核对披露日和金额，无法追溯单家机构。' : '金额为榜单披露值。';
   section.innerHTML = (evidence ? '<ul class="seat-evidence">'+evidence+'</ul>' : '')+'<p class="panel-note">'+esc(note)+
     ' 最近 100 条 · 东方财富 / adata</p>'+
     (records.length ? '<div class="overflow"><table aria-label="席位披露记录"><thead><tr><th>交易日</th><th>股票</th><th>上榜原因</th><th>买入</th><th>卖出</th><th>净额</th></tr></thead><tbody>'+

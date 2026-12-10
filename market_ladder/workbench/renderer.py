@@ -17,7 +17,7 @@ from market_ladder.watch.selector import amount_median
 STYLES = ("base.css", "panels.css")
 SCRIPTS = (
     "core.js", "overview.js", "industry-cloud.js", "stock-dialog.js", "stock-chart.js",
-    "watch.js", "review.js", "catalyst.js", "personal.js", "workbench.js", "tape-chart.js", "limit-radar.js", "start.js",
+    "directions.js", "watch.js", "review.js", "catalyst.js", "personal.js", "workbench.js", "tape-chart.js", "limit-radar.js", "start.js",
 )
 
 
@@ -92,7 +92,7 @@ def render_page(db, excluded_codes, *, service=False):
     if service and public:
         # The full current rotation matrix alone can exceed a megabyte. Preserve it
         # and the radar/seat reports inline while keeping historical sessions lazy.
-        fields = ("clusterRotation", "limitRadar", "seatBoard", "capacity", "groups", "observation", "stocks")
+        fields = ("directionDiscovery", "clusterRotation", "limitRadar", "seatBoard", "capacity", "groups", "observation", "stocks")
         panels = {key: public[0][key] for key in fields if key in public[0]}
         encoded = dumps_json_bytes(panels)
         if len(encoded) > 256_000:
@@ -114,6 +114,9 @@ def render_page(db, excluded_codes, *, service=False):
     return (template.replace("<!--STYLE-->", styles).replace("<!--CHART_LIBRARY-->", vendor)
             .replace("<!--PANEL_STYLE-->", '<link rel="stylesheet" href="/assets/base.css"><link rel="stylesheet" href="/assets/panels.css">' if service else "")
             .replace("<!--EXTENSIONS-->", '<div id="ops-settings"></div>' if service else "")
+            .replace("<!--QUALIFICATION_NAV-->", read_asset("templates", "qualification_nav.html") if service else "")
+            .replace("<!--QUALIFICATION_VIEW-->", read_asset("templates", "qualification_view.html") if service else "")
+            .replace("<!--JUDGMENTS-->", '<details id="judgments-ledger" class="rotation-panel review-ledger"><summary>判断追踪与胜率复盘</summary><div id="judgments-content"></div></details>' if service else "")
             .replace("<!--REPLAY-->", '<details id="strategy-replay" class="rotation-panel"><summary>策略验证与信号回看</summary><div id="strategy-result" aria-live="polite"></div></details>' if service else "")
             .replace("<!--SPRITE_VIEW-->", panel).replace("<!--SCRIPTS-->", app)
             .replace("<!--DATA-->", payload).replace("<!--SEAT_DATA-->", seats)

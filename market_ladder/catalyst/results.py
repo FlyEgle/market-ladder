@@ -2,6 +2,7 @@
 
 import datetime as dt
 import json
+import math
 from decimal import Decimal as D
 from contextlib import suppress
 
@@ -141,6 +142,14 @@ def preview_slots(rows):
             [row for row in rows if row.get("personalPreview")][:6])
 
 
+def landscape_available(landscape):
+    context = landscape or {}
+    return any(row.get("status") == "OK" and isinstance(value := row.get(field), (int, float))
+               and math.isfinite(value)
+               for key, field in (("groups", "change"), ("macro", "level"))
+               for row in context.get(key, ()))
+
+
 def report(db, day, excluded):
     marks = ",".join("?" for _ in PHASES)
     dates = [key for key, in db.execute(f"""SELECT DISTINCT trade_day FROM catalyst_scan WHERE
@@ -156,12 +165,18 @@ def report(db, day, excluded):
     rows = [item for item in locked_rows if item["symbol"][2:] not in excluded]
     scans = []
     newest_overseas = []
+    date = dt.date.fromisoformat(day)
+    cutoff = day_time(date, CUTOFF)
+    landscape = None
     ifind = None
     for phase, source, stamp, status, raw in db.execute("""SELECT phase,source,stamp,state,payload FROM catalyst_scan
         WHERE trade_day=? AND (source!='system' OR state='error') ORDER BY stamp DESC,phase DESC""", (day,)):
         data = json.loads(raw)
         if source == "overseas" and not newest_overseas:
             newest_overseas = data.get("rows", [])
+        if source == "us-landscape" and landscape is None and dt.datetime.fromisoformat(stamp) < cutoff:
+            landscape = {key: data[key] for key in ("asOf", "session", "groups", "rotation", "macro", "style", "spread")
+                         if key in data}
         if source == "ifind" and ifind is None:
             ifind = {"state": status, "stamp": stamp, "rows": data.get("rows", []), "errors": data.get("errors", [])}
         if len(scans) < 16:
@@ -169,8 +184,6 @@ def report(db, day, excluded):
                           "count": data.get("count", 0), "errors": data.get("errors", []),
                           "oldest": data.get("oldest"), "newest": data.get("newest"),
                           "added": data.get("added"), "cumulative": data.get("cumulative")})
-    date = dt.date.fromisoformat(day)
-    cutoff = day_time(date, CUTOFF)
     pending = last_draft(db, date, before=cutoff)
     proposed = [] if result else merge_rows(db,day,cutoff,pending.get("rows", ()),excluded,preview=True)
     preview = [{**item, "role":ROLE,"preview":True} for item in preview_slots(proposed)]
@@ -213,7 +226,8 @@ def report(db, day, excluded):
             research.append({**card, "targets": targets})
     return {"day": day, "dates": dates, "rows": items, "watchEnabled": watch_enabled,
             "collection": dict(zip(("phase", "stamp", "state"), latest)) if latest else None,
-            "draftReady": bool(pending or proposed), "ifind": ifind, "research": research, "usSectors": pending.get("usSectors", []),
+            "draftReady": bool(pending or proposed), "ifind": ifind, "research": research, "usLandscape": landscape,
+            "usLandscapeReady": landscape_available(landscape), "usSectors": pending.get("usSectors", []),
             "themes": pending.get("themes", []) if show_draft else [],
             "rejections": [item for item in rejections if item["symbol"][2:] not in excluded], "scans": scans, "overseas": newest_overseas,
             "lock": result, "auctionState": (auction_state or {}).get("state"), "pendingPdf": pending.get("pendingPdf", 0),

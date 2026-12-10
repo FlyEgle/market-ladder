@@ -132,10 +132,12 @@ $('workbench-refresh').addEventListener('click', async () => {
   }
 });
 
-async function workbenchRequest(route, data, timeout=9000) {
+async function workbenchRequest(route, data, timeout=9000, method) {
   const signal=AbortSignal.timeout(timeout);
-  const response = await fetch(route, data === undefined ? {cache:'no-store',signal} :
-    {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal});
+  const options=data===undefined ? {cache:'no-store',signal} :
+    {method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data),signal};
+  if(method)options.method=method;
+  const response=await fetch(route,options);
   const result = await response.json();
   if (!response.ok) throw Error(result.error || '本地服务暂不可用');
   return result;
@@ -154,20 +156,37 @@ function loadHoldings() {
   if (!holdingModule) holdingModule=import('/assets/holdings.js').then(m=>m.mountHoldings($,esc,workbenchRequest,()=>wb.sprite, stock=>{
     const day=new Intl.DateTimeFormat('sv-SE',{timeZone:'Asia/Shanghai'}).format(new Date());
     openStockDetail(stock,{},day,'notices','intraday','sprite');
-  }))
+  },()=>loadLedger('trade-outcomes')))
     .catch(error=>{holdingModule=null;throw error;});
   holdingModule.then(refresh=>refresh()).catch(error=>{$('holding-status').textContent=error.message;});
+}
+
+let ledgerModule;
+async function loadLedger(resource) {
+  if (!served || !$(resource+'-ledger')?.open) return;
+  try {
+    ledgerModule ||= import('/assets/ledgers.js').catch(error=>{ledgerModule=null;throw error;});
+    const module=await ledgerModule;
+    if ($(resource+'-ledger').open) await module.showLedger(resource,$,esc,workbenchRequest);
+  } catch(error) { $(resource+'-content').textContent=error.message; }
 }
 
 async function loadExtensions(page) {
   const node = $(page === 'watch' ? 'strategy-result' : 'ops-health');
   try {
     const module = await import('/assets/extensions.js');
-    await module.mount(page, $, esc, workbenchRequest, cleanIndustry);
+    const research = page === 'settings' ? {
+      report: data[0]?.directionDiscovery, render: directionList, draft: pendingDirectionDraft
+    } : null;
+    await module.mount(page, $, esc, workbenchRequest, cleanIndustry, research);
+    if (research?.draft && pendingDirectionDraft === research.draft) pendingDirectionDraft = null;
   } catch (error) { node.textContent = error.message; }
 }
 
 if (served) {
+  for (const resource of ['trade-outcomes','judgments']) {
+    $(resource+'-ledger')?.addEventListener('toggle',()=>loadLedger(resource));
+  }
   $('strategy-replay')?.addEventListener('toggle', () => {
     if ($('strategy-replay').open) loadExtensions('watch');
   });

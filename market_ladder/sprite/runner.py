@@ -32,6 +32,7 @@ from market_ladder.watch.adjustments import WATCH_POOL_LIMIT, read_pool
 from market_ladder.limit.seats import extend_pool
 from market_ladder.sprite.alerts import AlertWorker, auction_card
 from market_ladder.feeds.live import QuotesFeed, restore_primary
+from market_ladder.sprite.tick_writer import TickWriter
 from market_ladder.sprite.engine import Tape
 from market_ladder.sprite.store import (
     delivery_status,
@@ -43,12 +44,19 @@ from market_ladder.sprite.store import (
     references,
     write_bars,
     write_event,
-    write_index,
-    write_tick,
+    index_record,
+    tick_record,
+    write_frames,
 )
 
 LOG = logging.getLogger("sprite")
 POOL_CHECK_SECONDS = 6
+
+
+def poll_interval(engine):
+    if engine["active"] == "eltdx" and engine["primaryStocks"] > 0 and not engine["failures"]:
+        return 2
+    return 3
 
 
 def load_pool(db, day, *, with_holdings=True):
@@ -117,7 +125,7 @@ def display_rows(stocks, latest, ref, coverage, tape=None):
                      "lhb":stock.get("lhb"), "catalystReason":stock.get("catalystReason"),
                      "quote": ({"time": p.sample_time, "marketTime": p.timestamp, "price": p.price,
                                 "vwap": p.vwap, "amount": p.amount,
-                                "upper": p.upper, "source": p.source, "change": (p.price / anchor - 1) * 100 if anchor else None}
+                                "upper": p.upper, "previous": p.reference, "high": p.day_high, "source": p.source, "change": (p.price / anchor - 1) * 100 if anchor else None}
                                if p else None)})
     return rows
 
@@ -244,7 +252,11 @@ def run(db, args, pool, *, view):
     stats = {"polls": 0, "ticks": 0, "maxCoverage": 0, "fullPolls": 0, "emptyPolls": 0, "sources": {}}
     status = {"day": day, "poolSource": pool["sourceDate"], "issues": pool["issues"], "sectors": pool["sectors"]}
     worker = AlertWorker(args.db, day, pool["stocks"], channel=channel)
+    tick_writer = None
     try:
+        filename = db.execute("PRAGMA database_list").fetchone()[2]
+        if filename:  # A private :memory: database cannot be shared by a writer connection.
+            tick_writer = TickWriter(filename)
         while time.monotonic() < max_wait:
             started = time.monotonic()
             if not args.seconds and started >= next_pool_check:
@@ -331,34 +343,49 @@ def run(db, args, pool, *, view):
                 stats["maxCoverage"] = max(stats["maxCoverage"], len(points))
                 stats["fullPolls"] += len(points) == len(stocks)
                 stats["emptyPolls"] += not points
-            with db:
-                if segment(now.timestamp()) and feed.index:
-                    write_index(db,day,feed.index)
-                    index_tape.ingest(feed.index)
-                for point in points:
-                    prior = latest.get(point.symbol)
-                    if prior and point.sample_time <= prior.sample_time:
-                        continue
-                    latest[point.symbol] = point
-                    write_tick(db, day, point, previous=prior)
-                    stats["ticks"] += 1
-                    stats["sources"][point.source] = stats["sources"].get(point.source, 0) + 1
-                    bar, candidates = tape.ingest(point)
-                    if bar:
-                        write_bars(db, point.symbol, 1, [(day, bar)])
-                    for event in candidates:
+            ticks, bars, signals = [], [], []
+            index_row = None
+            if segment(now.timestamp()) and feed.index:
+                index_row = index_record(day, feed.index)
+                index_tape.ingest(feed.index)
+            for point in points:
+                prior = latest.get(point.symbol)
+                if prior and point.sample_time <= prior.sample_time:
+                    continue
+                latest[point.symbol] = point
+                if row := tick_record(day, point, previous=prior):
+                    ticks.append(row)
+                stats["ticks"] += 1
+                stats["sources"][point.source] = stats["sources"].get(point.source, 0) + 1
+                bar, candidates = tape.ingest(point)
+                if bar:
+                    bars.append((point.symbol, bar))
+                signals.extend(candidates)
+
+            if tick_writer and not (bars or signals):
+                tick_writer.submit(ticks, index_row)
+            elif ticks or index_row or bars or signals:
+                # Finish older ordinary frames BEFORE taking the SQLite write lock.
+                # The signal, its tick, minute close and alert outbox commit together.
+                if tick_writer:
+                    tick_writer.flush()
+                with db:
+                    write_frames(db, [(ticks, index_row)])
+                    for symbol, bar in bars:
+                        write_bars(db, symbol, 1, [(day, bar)])
+                    for event in signals:
                         index = index_tape.state
                         if not event.get("holdingRisk") and event["kind"] != "回封跌停警示" and index.get("resonant") and abs(index["time"]-event["time"])<=12:
                             event["indexResonance"]=True
                         if write_event(db, day, event):
                             new.append(event)
-                            if event.get("holdingRisk") or stocks[point.symbol].get("radarFloor"):
+                            if event.get("holdingRisk") or stocks[event["symbol"]].get("radarFloor"):
                                 continue
                             for pulse in sector_tape.ingest(event):
                                 if write_event(db,day,pulse):
                                     new.append(pulse)
-                if new:
-                    queue_alerts(db, day, new)
+                    if new:
+                        queue_alerts(db, day, new)
             if new:
                 events = (list(reversed(new)) + events)[:100]
                 worker.wake.set()
@@ -366,32 +393,43 @@ def run(db, args, pool, *, view):
                 phase = "监控中" if points else "行情暂不可用"
             else:
                 phase = "等待 09:25 竞价" if wall < dt.time(9, 30) else "休市等待"
+            engine = feed.engine_status(next_probe - started, probe is not None)
+            minutes = tape.open_minutes()
+            if tick_writer:
+                tick_writer.overlay(minutes)
             view[0] = {**status, "phase":phase,
                        "updated": now.timestamp(), "latency": feed.round_trip, "fresh": len(points),
                        "priority": "通达信" if feed.tdx else "腾讯",
-                       "quoteEngine": feed.engine_status(next_probe - started, probe is not None),
+                       "quoteEngine": engine,
                        "rows": display_rows(stocks, latest, ref, coverage, tape),
                        "events": display_events(events, stocks), "index":index_tape.state, "auction":auction,
-                       "delivery": delivery_status(db, day), "_liveMinutes": tape.open_minutes()}
+                       "delivery": delivery_status(db, day), "_liveMinutes": minutes}
             if notify := getattr(view, "notify", None):
                 notify()
             if time.monotonic() >= next_log and stats["polls"]:
                 LOG.info("快照 %s/%s，轮询 %s ms，累计新快照 %s", len(points), len(stocks), feed.round_trip, stats["ticks"])
                 next_log = time.monotonic() + 60
-            next_poll=min(started+3,max_wait)
+            interval = poll_interval(engine) if points else 3
+            next_poll = min(started + interval, max_wait)
             if auction is None and wall<dt.time(9,25,10):
                 deadline=dt.datetime.combine(args.day,dt.time(9,25,10),SHANGHAI).timestamp()
                 next_poll=min(next_poll,time.monotonic()+max(0,deadline-time.time()))
             time.sleep(max(0,next_poll-time.monotonic()))
     finally:
         stop_setup.set()
-        for task in (history_task, probe):
-            if task is not None and task.is_alive():
-                task.join(timeout=5)
-        feed.close()
-        with suppress(Exception):
-            prepared.get_nowait().close()
-        worker.close()
+        try:
+            for task in (history_task, probe):
+                if task is not None and task.is_alive():
+                    task.join(timeout=5)
+            feed.close()
+            with suppress(Exception):
+                prepared.get_nowait().close()
+        finally:
+            try:
+                if tick_writer:
+                    tick_writer.close()
+            finally:
+                worker.close()
     LOG.info("盘中实测汇总 %s", json.dumps(stats, ensure_ascii=False))
     if args.output:
         args.output.write_text(json.dumps({"stats": stats, "state": {key: value for key, value in view[0].items() if key != "_liveMinutes"}}, ensure_ascii=False, indent=2), encoding="utf-8")

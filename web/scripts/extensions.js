@@ -91,7 +91,8 @@ function settingsHTML() {
     '<section class="ops-card"><h2>自定义排除名单</h2><form id="ops-ex-form" class="ops-form"><label>证券代码<input id="ops-code" required pattern="[0-9]{6}" maxlength="6" placeholder="六位代码"></label><button class="reset">添加</button></form><p id="ops-ex-msg" role="status"></p><div id="ops-ex" class="ops-chips"></div></section>'+
     '<section class="ops-card"><h2>自定义产业链簇</h2><p class="panel-note">按最近归档预览。配置在下次盘后刷新或轮动重算时生效。</p><div id="ops-rules"></div><form class="ops-form" id="ops-rule-form">'+
     '<label>名称<input required maxlength="80" id="ops-name"></label><label>关键词<input id="ops-words" placeholder="多个用逗号分隔"></label><label>核心代码<input id="ops-symbols" placeholder="六位代码，用逗号分隔"></label><button class="reset action-primary">保存产业簇</button>'+
-    button('ops-new','新建')+'</form><p class="ops-feedback" id="ops-preview" role="status"></p></section>';
+    button('ops-new','新建')+'</form><p class="ops-feedback" id="ops-preview" role="status"></p>'+
+    '<section class="direction-panel" aria-labelledby="ops-direction-title"><h3 id="ops-direction-title">未归类新主线</h3><div id="ops-directions"></div></section></section>';
 }
 function showExcluded(result) {
   $('ops-ex').innerHTML=result.stocks.map(s=>'<button type="button" class="reset" data-remove="'+esc(s.code)+'" aria-label="移出 '+esc(s.code)+'">'+esc(s.name||'')+' '+esc(s.code)+' ×</button>').join('')||'名单为空';
@@ -163,13 +164,27 @@ function wireSettings() {
     catch(error){$('ops-preview').textContent=error.message;}
   };
 }
-export async function mount(page, element, escape, api, cleanIndustry) {
+function prefillDirection(proposal, day) {
+  edit(null);
+  $('ops-name').value = proposal.name;
+  $('ops-words').value = proposal.keywords.join('，');
+  $('ops-symbols').value = proposal.symbols.join('，');
+  $('ops-rule-form').oninput();
+  $('ops-preview').textContent = day+' 的线索已预填，核对后可保存。';
+  $('ops-name').focus();
+}
+
+export async function mount(page, element, escape, api, cleanIndustry, research) {
   $=element;esc=escape;request=api;industryName=cleanIndustry;
   if(!document.getElementById('extension-style')){
     const link=document.createElement('link');link.id='extension-style';link.rel='stylesheet';link.href='/assets/extensions.css';document.head.appendChild(link);
   }
   if(page==='watch')return loadReplay();
   if(!settingsReady){wireSettings();settingsReady=true;}
+  if(research){
+    research.render($('ops-directions'), research.report, prefillDirection);
+    if(research.draft) prefillDirection(research.draft.proposal, research.draft.day);
+  }
   await Promise.all([health(),request('/excluded-stocks').then(showExcluded).catch(e=>$('ops-ex-msg').textContent=e.message),
     request('/custom-clusters').then(showRules).catch(e=>$('ops-preview').textContent=e.message)]);
 }

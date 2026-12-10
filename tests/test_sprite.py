@@ -43,6 +43,20 @@ class MonitoringTests(unittest.TestCase):
                 feed.return_value.close.assert_called_once()
                 worker.return_value.close.assert_called_once()
 
+    def test_fast_poll_only_for_healthy_eltdx_and_anchors_use_seconds(self):
+        healthy = {"active":"eltdx", "primaryStocks":42, "failures":0}
+        self.assertEqual(sprite.poll_interval(healthy), 2)
+        for diff in ({"active":"legacy"},{"active":"tencent"},{"failures":1},{"primaryStocks":0}):
+            self.assertEqual(sprite.poll_interval({**healthy, **diff}),3)
+        start = dt.datetime(2026,12,2,10,tzinfo=SHANGHAI).timestamp()
+        tape = Tape([{"symbol":"sh600000"}],{})
+        for secs in range(0,63,2):
+            point = Snapshot("sh600000",start+secs,10,10e6+secs*100,1e6+secs*10,11,"通达信",10)
+            tape.ingest(point)
+        for span in (30,60):
+            self.assertEqual(tape.anchor(point,span).timestamp,point.timestamp-span)
+        self.assertEqual(tape.rolling(point)[0],6000)
+
     def test_direct_seal_fractional_poll_gaps(self):
         stamp = dt.datetime(2026,12,2,10,0,tzinfo=SHANGHAI).timestamp()
         for seconds,expected in ((3.05,True),(6,True),(6.01,False)):
@@ -240,7 +254,7 @@ class MonitoringTests(unittest.TestCase):
             worker.channel = lambda: ("https://open.feishu.cn/open-apis/bot/v2/hook/test","")
             alert={"symbol":"sh600000","time":1000,"gain":1,"multiple":2,"amount":4e6,"price":11,"vwap":10,"source":"测试"}
             with patch("market_ladder.sprite.store.time.time",return_value=1000), db:
-                queue_alerts(db,STAMP,[{**alert,"kind":"半路点火"},{**alert,"kind":SWEEP},{**alert,"kind":RESEAL}])
+                queue_alerts(db,STAMP,[{**alert,"kind":"半路点火"},{**alert,"kind":SWEEP},{**alert,"kind":RESEAL},{**alert,"kind":"5分钟持续放量"}])
             worker.stage_cards(db,1000.49)
             self.assertEqual(db.execute("SELECT COUNT(*) FROM sprite_cards").fetchone()[0],0)
             worker.stage_cards(db,1000.5)
@@ -252,4 +266,5 @@ class MonitoringTests(unittest.TestCase):
             worker.deliver_next(Mock(),db,1003)
             payload=worker.post.call_args.args[1]
             self.assertIn(SWEEP,json.dumps(payload,ensure_ascii=False))
-            self.assertNotIn("半路点火",json.dumps(payload,ensure_ascii=False))
+            self.assertIn("半路点火",json.dumps(payload,ensure_ascii=False))
+            self.assertNotIn("5分钟持续放量",json.dumps(payload,ensure_ascii=False))

@@ -71,7 +71,7 @@ def session_version(db, day, excluded, custom, web):
     global_scopes = _GLOBAL if home else ("market_attention", "sprite_sessions", "lhb_seat_alias")
     assets = ()
     if home:
-        files = [web/"templates"/n for n in ("index.html", "sprite_panel.html")]
+        files = [web/"templates"/n for n in ("index.html", "sprite_panel.html", "qualification_nav.html", "qualification_view.html")]
         files += [web/"scripts"/n for n in (*SCRIPTS, "hydrate-session.js")]
         files += [web/"styles"/n for n in STYLES]
         assets = tuple(signature(path) for path in files)

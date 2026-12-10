@@ -1,0 +1,210 @@
+{
+  "policy": {
+    "sourceSeconds": 6,
+    "workers": 3,
+    "quoteBatch": 75,
+    "minimumCoverage": 0.6,
+    "styleSpreadPoints": 0.4,
+    "retryMinutes": 15
+  },
+  "chains": [
+    {
+      "name": "基础设施-数据中心",
+      "symbols": [
+        "DLR",
+        "EQIX",
+        "IRM",
+        "AMT"
+      ],
+      "aShareTopics": [
+        "数据中心",
+        "算力租赁"
+      ]
+    },
+    {
+      "name": "基础设施-电力",
+      "symbols": [
+        "ETN",
+        "CEG",
+        "VST",
+        "NEE",
+        "GEV",
+        "PWR"
+      ],
+      "aShareTopics": [
+        "电网设备",
+        "电源设备"
+      ]
+    },
+    {
+      "name": "基础设施-散热",
+      "symbols": [
+        "VRT",
+        "CARR",
+        "TT",
+        "FIX"
+      ],
+      "aShareTopics": [
+        "液冷服务器",
+        "温控设备"
+      ]
+    },
+    {
+      "name": "制造设备",
+      "symbols": [
+        "AMAT",
+        "LRCX",
+        "KLAC",
+        "ASML",
+        "TER",
+        "ENTG",
+        "ONTO"
+      ],
+      "aShareTopics": [
+        "半导体设备"
+      ]
+    },
+    {
+      "name": "算力芯片",
+      "symbols": [
+        "NVDA",
+        "AMD",
+        "AVGO",
+        "TSM",
+        "ARM",
+        "INTC",
+        "SMCI"
+      ],
+      "aShareTopics": [
+        "算力芯片",
+        "GPU"
+      ]
+    },
+    {
+      "name": "存储/互联",
+      "symbols": [
+        "MU",
+        "SNDK",
+        "WDC",
+        "STX",
+        "ANET",
+        "MRVL",
+        "CRDO",
+        "COHR",
+        "LITE"
+      ],
+      "aShareTopics": [
+        "存储芯片",
+        "高速互联",
+        "光模块"
+      ]
+    },
+    {
+      "name": "AI Cloud",
+      "symbols": [
+        "MSFT",
+        "AMZN",
+        "GOOGL",
+        "META",
+        "ORCL",
+        "CRWV",
+        "NBIS",
+        "APLD",
+        "IREN"
+      ],
+      "aShareTopics": [
+        "云计算",
+        "算力服务"
+      ]
+    },
+    {
+      "name": "AI应用",
+      "symbols": [
+        "PLTR",
+        "NOW",
+        "CRM",
+        "SNOW",
+        "PATH",
+        "AI"
+      ],
+      "aShareTopics": [
+        "AI应用",
+        "软件开发"
+      ]
+    }
+  ],
+  "rotation": {
+    "offense": {
+      "name": "进攻ETF",
+      "symbols": [
+        "QQQ",
+        "SMH",
+        "IGV",
+        "XLF"
+      ]
+    },
+    "defense": {
+      "name": "防御ETF",
+      "symbols": [
+        "XLP",
+        "XLV",
+        "XLU"
+      ]
+    }
+  },
+  "macro": [
+    {
+      "name": "VIX 波动率",
+      "symbol": "VIX",
+      "feed": "cboe",
+      "unit": "点",
+      "changeUnit": "%"
+    },
+    {
+      "name": "美国国债 2 年期",
+      "symbol": "DGS2",
+      "feed": "treasury",
+      "column": "2 Yr",
+      "unit": "%",
+      "changeUnit": "bp"
+    },
+    {
+      "name": "美国国债 10 年期",
+      "symbol": "DGS10",
+      "feed": "treasury",
+      "column": "10 Yr",
+      "unit": "%",
+      "changeUnit": "bp"
+    },
+    {
+      "name": "美国国债 20 年期",
+      "symbol": "DGS20",
+      "feed": "treasury",
+      "column": "20 Yr",
+      "unit": "%",
+      "changeUnit": "bp"
+    },
+    {
+      "name": "美国国债 30 年期",
+      "symbol": "DGS30",
+      "feed": "treasury",
+      "column": "30 Yr",
+      "unit": "%",
+      "changeUnit": "bp"
+    },
+    {
+      "name": "WTI 原油 ETF",
+      "symbol": "USO",
+      "feed": "tencent",
+      "unit": "美元",
+      "changeUnit": "%"
+    },
+    {
+      "name": "黄金 ETF",
+      "symbol": "GLD",
+      "feed": "tencent",
+      "unit": "美元",
+      "changeUnit": "%"
+    }
+  ]
+}

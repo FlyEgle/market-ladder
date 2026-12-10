@@ -1,0 +1,8 @@
+{
+  "horizons": [1, 3, 5, 10, 20],
+  "minSamples": 10,
+  "saleBandPct": 0.0,
+  "judgmentTimeframes": [1, 3, 5, 10, 20],
+  "judgmentBandPct": 1.0,
+  "marketTarget": "sz399001"
+}

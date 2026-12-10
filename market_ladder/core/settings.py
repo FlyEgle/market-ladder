@@ -108,6 +108,7 @@ def cluster_rule(body):
 
 
 def custom_clusters(db, db_path, excluded, body=None):
+    from market_ladder.review.curated import eligible_group_size
     from market_ladder.review.rotation import cluster_symbols, groups_for
     from market_ladder.review.rotation_history import eligible_universe
     path = db_path.with_name("custom_clusters.local.json")
@@ -146,9 +147,9 @@ def custom_clusters(db, db_path, excluded, body=None):
     archive = {"membership":json.loads(row[1] or "[]"),"marketQuotes":json.loads(row[2] or "{}"),
                "risk":json.loads(row[3] or "{}")} if row else {}
     allowed = eligible_universe(archive,excluded)
-    standard = groups_for(archive).values()
+    standard = groups_for(archive, curated={}).values()
     def describe(rule):
         matches = cluster_symbols(archive,standard,rule["keywords"],rule["symbols"])
-        return {**rule,"matched":len(matches.intersection(allowed)),"eligibleSize":6<=len(matches)<=250}
+        return {**rule,"matched":len(matches.intersection(allowed)),"eligibleSize":eligible_group_size(len(matches))}
     return {"day":row[0] if row else None,"clusters":[describe(r) for r in rules],
             "preview":describe(preview) if preview else None}

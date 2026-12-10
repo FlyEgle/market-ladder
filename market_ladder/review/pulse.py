@@ -219,4 +219,11 @@ def enrich_review(db, session, bs, previous_reference, excluded_codes):
         except Exception as error:
             LOG.warning("%s暂缺：%s",label,type(error).__name__)
             session["issues"].append({"label":f"{label}暂缺（{type(error).__name__}）","count":None})
+    try:
+        from market_ladder.review.discovery import discover
+        session["directionDiscovery"] = discover(db, session, excluded_codes,
+                                                 historical=day < dt.datetime.now(SHANGHAI).date())
+    except Exception as error:
+        LOG.warning("未归类方向研究暂缺：%s", type(error).__name__)
+        session["issues"].append({"label": "未归类方向研究暂缺", "count": None})
     return session

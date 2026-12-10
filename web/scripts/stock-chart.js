@@ -108,7 +108,9 @@ function showMarketChart() {
   $('chart-note').textContent = period === 'intraday' && chartState.detailLoading && !points.length ? '' : period === 'intraday' ?
     [minuteCaption(), chartState.data.intradayLive && chartState.data.intradaySource,
       '价格线 · 金线均价（可核验时） · 下图为每分钟成交额'].filter(Boolean).join(' · ') :
-    '滚轮缩放 · 左右拖拽 · ' + adjustmentSource +
+    [chartState.data.klineLive && '含今日盘中动态 K 线（未收盘）',
+      chartState.data.klineLiveSkipped, chartState.data.klineLive ? '历史段为 ' + adjustmentSource : adjustmentSource,
+      '滚轮缩放 · 左右拖拽'].filter(Boolean).join(' · ') +
     ' · 均线按当前 K 线周期计算' +
     (chartDay ? ' · 截至 ' + chartDay : '');
   showChartRange();

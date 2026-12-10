@@ -35,8 +35,20 @@ def change(db, body, now):
     symbol = ("sh" if code.startswith("6") else "sz") + code
     action = body.get("action")
     if action == "remove":
+        price, reason = body.get("exit_price"), body.get("exit_reason")
+        if price is None and (reason is None or isinstance(reason, str) and not reason.strip()):
+            with db:
+                db.execute("DELETE FROM holdings WHERE symbol=?", (symbol,))
+            return
+        from market_ladder.review import trade_outcomes
         with db:
-            db.execute("DELETE FROM holdings WHERE symbol=?", (symbol,))
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            held = db.execute("SELECT name FROM holdings WHERE symbol=?", (symbol,)).fetchone()
+            if held:
+                sale = dict(body, day=body.get("exit_day", now.date().isoformat()))
+                if trade_outcomes.record(db, sale, now, name=held[0]):
+                    db.execute("DELETE FROM holdings WHERE symbol=?", (symbol,))
         return
     if action != "save":
         raise ValueError("请选择保存或移除持仓")

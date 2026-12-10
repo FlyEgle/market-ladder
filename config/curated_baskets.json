@@ -1,0 +1,2331 @@
+{
+  "aggregation_roles": [
+    "leader",
+    "core"
+  ],
+  "baskets": {
+    "ai_optical_communications": {
+      "display_name": "AI光模块/光互联产业链",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sz300308",
+          "code": "300308",
+          "name": "中际旭创",
+          "role": "leader",
+          "node": "optical_module"
+        },
+        {
+          "symbol": "sz300502",
+          "code": "300502",
+          "name": "新易盛",
+          "role": "leader",
+          "node": "optical_module"
+        },
+        {
+          "symbol": "sz300394",
+          "code": "300394",
+          "name": "天孚通信",
+          "role": "core",
+          "node": "optical_devices"
+        },
+        {
+          "symbol": "sz002281",
+          "code": "002281",
+          "name": "光迅科技",
+          "role": "core",
+          "node": "optical_module"
+        },
+        {
+          "symbol": "sh688498",
+          "code": "688498",
+          "name": "源杰科技",
+          "role": "core",
+          "node": "optical_chip"
+        },
+        {
+          "symbol": "sh688313",
+          "code": "688313",
+          "name": "仕佳光子",
+          "role": "core",
+          "node": "optical_chip"
+        },
+        {
+          "symbol": "sz300570",
+          "code": "300570",
+          "name": "太辰光",
+          "role": "core",
+          "node": "optical_devices"
+        },
+        {
+          "symbol": "sz000988",
+          "code": "000988",
+          "name": "华工科技",
+          "role": "core",
+          "node": "optical_module"
+        },
+        {
+          "symbol": "sz300620",
+          "code": "300620",
+          "name": "光库科技",
+          "role": "core",
+          "node": "optical_devices"
+        },
+        {
+          "symbol": "sh603083",
+          "code": "603083",
+          "name": "剑桥科技",
+          "role": "core",
+          "node": "optical_module"
+        },
+        {
+          "symbol": "sz300548",
+          "code": "300548",
+          "name": "长芯博创",
+          "role": "reference",
+          "node": "optical_devices"
+        }
+      ]
+    },
+    "memory_storage_chain": {
+      "display_name": "存储产业链",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh688825",
+          "code": "688825",
+          "name": "长鑫科技",
+          "role": "leader",
+          "node": "memory_origin_die"
+        },
+        {
+          "symbol": "sh603986",
+          "code": "603986",
+          "name": "兆易创新",
+          "role": "core",
+          "node": "memory_fabless_design"
+        },
+        {
+          "symbol": "sh688110",
+          "code": "688110",
+          "name": "东芯股份",
+          "role": "core",
+          "node": "memory_fabless_design"
+        },
+        {
+          "symbol": "sh688766",
+          "code": "688766",
+          "name": "普冉股份",
+          "role": "core",
+          "node": "memory_fabless_design"
+        },
+        {
+          "symbol": "sz300223",
+          "code": "300223",
+          "name": "君正股份",
+          "role": "core",
+          "node": "memory_fabless_design"
+        },
+        {
+          "symbol": "sz301308",
+          "code": "301308",
+          "name": "江波龙",
+          "role": "core",
+          "node": "memory_module"
+        },
+        {
+          "symbol": "sh688525",
+          "code": "688525",
+          "name": "佰维存储",
+          "role": "core",
+          "node": "memory_module"
+        },
+        {
+          "symbol": "sh688008",
+          "code": "688008",
+          "name": "澜起科技",
+          "role": "core",
+          "node": "memory_interface"
+        },
+        {
+          "symbol": "sh688123",
+          "code": "688123",
+          "name": "聚辰股份",
+          "role": "core",
+          "node": "memory_interface"
+        },
+        {
+          "symbol": "sz001309",
+          "code": "001309",
+          "name": "德明利",
+          "role": "reference",
+          "node": "memory_module"
+        }
+      ]
+    },
+    "domestic_compute_chips": {
+      "display_name": "国产计算芯片",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh688256",
+          "code": "688256",
+          "name": "寒武纪",
+          "role": "leader",
+          "node": "ai_accelerator"
+        },
+        {
+          "symbol": "sh688041",
+          "code": "688041",
+          "name": "海光信息",
+          "role": "core",
+          "node": "cpu_dcu"
+        },
+        {
+          "symbol": "sh688795",
+          "code": "688795",
+          "name": "摩尔线程-U",
+          "role": "core",
+          "node": "gpu"
+        },
+        {
+          "symbol": "sh688047",
+          "code": "688047",
+          "name": "龙芯中科",
+          "role": "core",
+          "node": "cpu_dcu"
+        },
+        {
+          "symbol": "sh688521",
+          "code": "688521",
+          "name": "芯原股份",
+          "role": "core",
+          "node": "processor_ip_custom"
+        },
+        {
+          "symbol": "sh603893",
+          "code": "603893",
+          "name": "瑞芯微",
+          "role": "core",
+          "node": "edge_ai_soc"
+        },
+        {
+          "symbol": "sz300474",
+          "code": "300474",
+          "name": "景嘉微",
+          "role": "reference",
+          "node": "gpu"
+        },
+        {
+          "symbol": "sz300458",
+          "code": "300458",
+          "name": "全志科技",
+          "role": "reference",
+          "node": "edge_ai_soc"
+        }
+      ]
+    },
+    "wafer_foundry": {
+      "display_name": "晶圆制造/代工",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh688981",
+          "code": "688981",
+          "name": "中芯国际",
+          "role": "leader",
+          "node": "logic_foundry"
+        },
+        {
+          "symbol": "sh688347",
+          "code": "688347",
+          "name": "华虹宏力",
+          "role": "core",
+          "node": "specialty_foundry"
+        },
+        {
+          "symbol": "sh688249",
+          "code": "688249",
+          "name": "晶合集成",
+          "role": "core",
+          "node": "display_mature_foundry"
+        },
+        {
+          "symbol": "sh688469",
+          "code": "688469",
+          "name": "芯联集成-U",
+          "role": "core",
+          "node": "power_auto_foundry"
+        },
+        {
+          "symbol": "sh688172",
+          "code": "688172",
+          "name": "燕东微",
+          "role": "core",
+          "node": "specialty_manufacturing"
+        },
+        {
+          "symbol": "sz300456",
+          "code": "300456",
+          "name": "赛微电子",
+          "role": "core",
+          "node": "mems_foundry"
+        }
+      ]
+    },
+    "semiconductor_equipment": {
+      "display_name": "半导体设备",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sz002371",
+          "code": "002371",
+          "name": "北方华创",
+          "role": "leader",
+          "node": "platform_frontend"
+        },
+        {
+          "symbol": "sh688012",
+          "code": "688012",
+          "name": "中微公司",
+          "role": "core",
+          "node": "etch"
+        },
+        {
+          "symbol": "sh688072",
+          "code": "688072",
+          "name": "拓荆科技",
+          "role": "core",
+          "node": "deposition"
+        },
+        {
+          "symbol": "sh688082",
+          "code": "688082",
+          "name": "盛美上海",
+          "role": "core",
+          "node": "clean_plating"
+        },
+        {
+          "symbol": "sh688120",
+          "code": "688120",
+          "name": "华海清科",
+          "role": "core",
+          "node": "cmp_thinning"
+        },
+        {
+          "symbol": "sh688037",
+          "code": "688037",
+          "name": "芯源微",
+          "role": "core",
+          "node": "coat_develop_clean"
+        },
+        {
+          "symbol": "sh688361",
+          "code": "688361",
+          "name": "中科飞测",
+          "role": "core",
+          "node": "inspection_metrology"
+        },
+        {
+          "symbol": "sz300567",
+          "code": "300567",
+          "name": "精测电子",
+          "role": "reference",
+          "node": "inspection_metrology"
+        }
+      ]
+    },
+    "ai_pcb_electronics": {
+      "display_name": "AI PCB/覆铜板",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sz002463",
+          "code": "002463",
+          "name": "沪电股份",
+          "role": "leader",
+          "node": "pcb_manufacturing"
+        },
+        {
+          "symbol": "sz300476",
+          "code": "300476",
+          "name": "胜宏科技",
+          "role": "leader",
+          "node": "pcb_manufacturing"
+        },
+        {
+          "symbol": "sz002916",
+          "code": "002916",
+          "name": "深南电路",
+          "role": "core",
+          "node": "pcb_manufacturing"
+        },
+        {
+          "symbol": "sh600183",
+          "code": "600183",
+          "name": "生益科技",
+          "role": "core",
+          "node": "copper_clad_laminate"
+        },
+        {
+          "symbol": "sz002436",
+          "code": "002436",
+          "name": "兴森科技",
+          "role": "core",
+          "node": "pcb_manufacturing"
+        },
+        {
+          "symbol": "sh603228",
+          "code": "603228",
+          "name": "景旺电子",
+          "role": "core",
+          "node": "pcb_manufacturing"
+        },
+        {
+          "symbol": "sz002815",
+          "code": "002815",
+          "name": "崇达技术",
+          "role": "core",
+          "node": "pcb_manufacturing"
+        },
+        {
+          "symbol": "sh603920",
+          "code": "603920",
+          "name": "世运电路",
+          "role": "core",
+          "node": "pcb_manufacturing"
+        }
+      ]
+    },
+    "mlcc_chain": {
+      "display_name": "MLCC/电子陶瓷与材料链",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sz300408",
+          "code": "300408",
+          "name": "三环集团",
+          "role": "core",
+          "node": "mlcc_manufacturing"
+        },
+        {
+          "symbol": "sz000636",
+          "code": "000636",
+          "name": "风华高科",
+          "role": "core",
+          "node": "mlcc_manufacturing"
+        },
+        {
+          "symbol": "sz300285",
+          "code": "300285",
+          "name": "国瓷材料",
+          "role": "core",
+          "node": "dielectric_materials"
+        },
+        {
+          "symbol": "sz002859",
+          "code": "002859",
+          "name": "洁美科技",
+          "role": "core",
+          "node": "process_materials"
+        },
+        {
+          "symbol": "sh605376",
+          "code": "605376",
+          "name": "博迁新材",
+          "role": "core",
+          "node": "electrode_materials"
+        },
+        {
+          "symbol": "sh603267",
+          "code": "603267",
+          "name": "鸿远电子",
+          "role": "core",
+          "node": "electronic_ceramic_components"
+        }
+      ]
+    },
+    "carrier_network_equipment": {
+      "display_name": "运营商网络设备与服务",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sz000063",
+          "code": "000063",
+          "name": "中兴通讯",
+          "role": "leader",
+          "node": "integrated_carrier_network"
+        },
+        {
+          "symbol": "sh600498",
+          "code": "600498",
+          "name": "烽火通信",
+          "role": "core",
+          "node": "transmission_access"
+        },
+        {
+          "symbol": "sz002194",
+          "code": "002194",
+          "name": "武汉凡谷",
+          "role": "core",
+          "node": "base_station_rf"
+        },
+        {
+          "symbol": "sz300504",
+          "code": "300504",
+          "name": "天邑股份",
+          "role": "core",
+          "node": "broadband_cpe"
+        },
+        {
+          "symbol": "sh603118",
+          "code": "603118",
+          "name": "共进股份",
+          "role": "core",
+          "node": "broadband_cpe"
+        },
+        {
+          "symbol": "sz002929",
+          "code": "002929",
+          "name": "润建股份",
+          "role": "core",
+          "node": "network_construction_maintenance"
+        },
+        {
+          "symbol": "sh688418",
+          "code": "688418",
+          "name": "震有科技",
+          "role": "reference",
+          "node": "core_network_dispatch"
+        },
+        {
+          "symbol": "sh603322",
+          "code": "603322",
+          "name": "超讯通信",
+          "role": "reference",
+          "node": "network_construction_maintenance"
+        }
+      ]
+    },
+    "fiber_cable_infrastructure": {
+      "display_name": "通信光纤光缆",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh601869",
+          "code": "601869",
+          "name": "长飞光纤",
+          "role": "leader",
+          "node": "preform_fiber"
+        },
+        {
+          "symbol": "sh600487",
+          "code": "600487",
+          "name": "亨通光电",
+          "role": "core",
+          "node": "terrestrial_fiber_cable"
+        },
+        {
+          "symbol": "sh600522",
+          "code": "600522",
+          "name": "中天科技",
+          "role": "core",
+          "node": "terrestrial_fiber_cable"
+        },
+        {
+          "symbol": "sh600105",
+          "code": "600105",
+          "name": "永鼎股份",
+          "role": "core",
+          "node": "terrestrial_fiber_cable"
+        },
+        {
+          "symbol": "sz002491",
+          "code": "002491",
+          "name": "通鼎互联",
+          "role": "core",
+          "node": "terrestrial_fiber_cable"
+        },
+        {
+          "symbol": "sz300265",
+          "code": "300265",
+          "name": "通光线缆",
+          "role": "core",
+          "node": "specialty_cable"
+        },
+        {
+          "symbol": "sz000070",
+          "code": "000070",
+          "name": "特发信息",
+          "role": "reference",
+          "node": "terrestrial_fiber_cable"
+        },
+        {
+          "symbol": "sz000586",
+          "code": "000586",
+          "name": "汇源通信",
+          "role": "reference",
+          "node": "terrestrial_fiber_cable"
+        }
+      ]
+    },
+    "high_speed_copper_interconnect": {
+      "display_name": "高速铜互联链",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sz002130",
+          "code": "002130",
+          "name": "沃尔核材",
+          "role": "leader",
+          "node": "high_speed_copper_cable_assembly"
+        },
+        {
+          "symbol": "sz002897",
+          "code": "002897",
+          "name": "意华股份",
+          "role": "core",
+          "node": "high_speed_io_connectors_cages"
+        },
+        {
+          "symbol": "sh688668",
+          "code": "688668",
+          "name": "鼎通科技",
+          "role": "core",
+          "node": "communication_connector_components"
+        },
+        {
+          "symbol": "sz300913",
+          "code": "300913",
+          "name": "兆龙互连",
+          "role": "core",
+          "node": "data_cables_connection_products"
+        },
+        {
+          "symbol": "sh688629",
+          "code": "688629",
+          "name": "华丰科技",
+          "role": "core",
+          "node": "communication_connectors"
+        },
+        {
+          "symbol": "sz002475",
+          "code": "002475",
+          "name": "立讯精密",
+          "role": "core",
+          "node": "data_center_interconnect"
+        }
+      ]
+    },
+    "compute_infrastructure_hardware": {
+      "display_name": "算力系统/数据中心基础设施",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sz000977",
+          "code": "000977",
+          "name": "浪潮信息",
+          "role": "leader",
+          "node": "server_systems"
+        },
+        {
+          "symbol": "sh603019",
+          "code": "603019",
+          "name": "中科曙光",
+          "role": "core",
+          "node": "server_systems"
+        },
+        {
+          "symbol": "sz000938",
+          "code": "000938",
+          "name": "紫光股份",
+          "role": "core",
+          "node": "compute_network_systems"
+        },
+        {
+          "symbol": "sh601138",
+          "code": "601138",
+          "name": "工业富联",
+          "role": "core",
+          "node": "server_manufacturing"
+        },
+        {
+          "symbol": "sz002837",
+          "code": "002837",
+          "name": "英维克",
+          "role": "core",
+          "node": "data_center_thermal"
+        },
+        {
+          "symbol": "sz301018",
+          "code": "301018",
+          "name": "申菱环境",
+          "role": "core",
+          "node": "data_center_thermal"
+        }
+      ]
+    },
+    "software_ai_services": {
+      "display_name": "软件/AI应用与IT服务",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh688111",
+          "code": "688111",
+          "name": "金山办公",
+          "role": "leader",
+          "node": "office_subscription"
+        },
+        {
+          "symbol": "sz002230",
+          "code": "002230",
+          "name": "科大讯飞",
+          "role": "leader",
+          "node": "ai_vertical_applications"
+        },
+        {
+          "symbol": "sz300033",
+          "code": "300033",
+          "name": "同花顺",
+          "role": "leader",
+          "node": "retail_financial_information"
+        },
+        {
+          "symbol": "sh600570",
+          "code": "600570",
+          "name": "恒生电子",
+          "role": "core",
+          "node": "institutional_financial_it"
+        },
+        {
+          "symbol": "sz300454",
+          "code": "300454",
+          "name": "深信服",
+          "role": "leader",
+          "node": "network_security"
+        },
+        {
+          "symbol": "sh600845",
+          "code": "600845",
+          "name": "宝信软件",
+          "role": "core",
+          "node": "industrial_software"
+        },
+        {
+          "symbol": "sh600588",
+          "code": "600588",
+          "name": "用友网络",
+          "role": "core",
+          "node": "enterprise_software"
+        },
+        {
+          "symbol": "sz301236",
+          "code": "301236",
+          "name": "软通动力",
+          "role": "core",
+          "node": "it_services"
+        }
+      ]
+    },
+    "chemical_product_materials": {
+      "display_name": "化工产品/新材料",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh600309",
+          "code": "600309",
+          "name": "万华化学",
+          "role": "leader",
+          "node": "mdi_polyurethane"
+        },
+        {
+          "symbol": "sh600426",
+          "code": "600426",
+          "name": "华鲁恒升",
+          "role": "leader",
+          "node": "coal_chemical_products"
+        },
+        {
+          "symbol": "sz002601",
+          "code": "002601",
+          "name": "龙佰集团",
+          "role": "leader",
+          "node": "titanium_dioxide"
+        },
+        {
+          "symbol": "sh600160",
+          "code": "600160",
+          "name": "巨化股份",
+          "role": "leader",
+          "node": "refrigerants"
+        },
+        {
+          "symbol": "sz002407",
+          "code": "002407",
+          "name": "多氟多",
+          "role": "leader",
+          "node": "battery_fluorine_materials"
+        },
+        {
+          "symbol": "sz002643",
+          "code": "002643",
+          "name": "万润股份",
+          "role": "leader",
+          "node": "display_materials"
+        }
+      ]
+    },
+    "coal_chain": {
+      "display_name": "煤炭链",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh601088",
+          "code": "601088",
+          "name": "中国神华",
+          "role": "leader",
+          "node": "thermal_coal"
+        },
+        {
+          "symbol": "sh601898",
+          "code": "601898",
+          "name": "中煤能源",
+          "role": "core",
+          "node": "thermal_coal"
+        },
+        {
+          "symbol": "sh600188",
+          "code": "600188",
+          "name": "兖矿能源",
+          "role": "core",
+          "node": "thermal_coal"
+        },
+        {
+          "symbol": "sh601225",
+          "code": "601225",
+          "name": "陕西煤业",
+          "role": "leader",
+          "node": "thermal_coal"
+        },
+        {
+          "symbol": "sz000983",
+          "code": "000983",
+          "name": "山西焦煤",
+          "role": "core",
+          "node": "coking_coal"
+        },
+        {
+          "symbol": "sh601699",
+          "code": "601699",
+          "name": "潞安环能",
+          "role": "core",
+          "node": "coking_coal"
+        },
+        {
+          "symbol": "sh600985",
+          "code": "600985",
+          "name": "淮北矿业",
+          "role": "core",
+          "node": "coking_coal"
+        },
+        {
+          "symbol": "sh601666",
+          "code": "601666",
+          "name": "平煤股份",
+          "role": "core",
+          "node": "coking_coal"
+        }
+      ]
+    },
+    "oil_gas_petrochemical_chain": {
+      "display_name": "油气/炼化/聚酯与工程链",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh600938",
+          "code": "600938",
+          "name": "中国海油",
+          "role": "leader",
+          "node": "upstream"
+        },
+        {
+          "symbol": "sh601857",
+          "code": "601857",
+          "name": "中国石油",
+          "role": "core",
+          "node": "upstream"
+        },
+        {
+          "symbol": "sh600028",
+          "code": "600028",
+          "name": "中国石化",
+          "role": "leader",
+          "node": "refining"
+        },
+        {
+          "symbol": "sh600346",
+          "code": "600346",
+          "name": "恒力石化",
+          "role": "core",
+          "node": "refining"
+        },
+        {
+          "symbol": "sz002493",
+          "code": "002493",
+          "name": "荣盛石化",
+          "role": "core",
+          "node": "refining"
+        },
+        {
+          "symbol": "sz000703",
+          "code": "000703",
+          "name": "恒逸石化",
+          "role": "core",
+          "node": "polyester"
+        },
+        {
+          "symbol": "sh601233",
+          "code": "601233",
+          "name": "桐昆股份",
+          "role": "leader",
+          "node": "polyester"
+        },
+        {
+          "symbol": "sh600339",
+          "code": "600339",
+          "name": "中油工程",
+          "role": "leader",
+          "node": "engineering"
+        }
+      ]
+    },
+    "power_generation_diversified": {
+      "display_name": "发电运营（水火核风光）",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh600900",
+          "code": "600900",
+          "name": "长江电力",
+          "role": "leader",
+          "node": "hydro_operations"
+        },
+        {
+          "symbol": "sh600025",
+          "code": "600025",
+          "name": "华能水电",
+          "role": "core",
+          "node": "hydro_operations"
+        },
+        {
+          "symbol": "sh600011",
+          "code": "600011",
+          "name": "华能国际",
+          "role": "leader",
+          "node": "thermal_operations"
+        },
+        {
+          "symbol": "sh600023",
+          "code": "600023",
+          "name": "浙能电力",
+          "role": "core",
+          "node": "thermal_operations"
+        },
+        {
+          "symbol": "sh601985",
+          "code": "601985",
+          "name": "中国核电",
+          "role": "leader",
+          "node": "nuclear_operations"
+        },
+        {
+          "symbol": "sz003816",
+          "code": "003816",
+          "name": "中国广核",
+          "role": "core",
+          "node": "nuclear_operations"
+        },
+        {
+          "symbol": "sz001289",
+          "code": "001289",
+          "name": "龙源电力",
+          "role": "leader",
+          "node": "wind_farm_operations"
+        },
+        {
+          "symbol": "sh601619",
+          "code": "601619",
+          "name": "嘉泽新能",
+          "role": "core",
+          "node": "wind_farm_operations"
+        },
+        {
+          "symbol": "sz000591",
+          "code": "000591",
+          "name": "太阳能",
+          "role": "leader",
+          "node": "solar_farm_operations"
+        },
+        {
+          "symbol": "sh601778",
+          "code": "601778",
+          "name": "晶科科技",
+          "role": "core",
+          "node": "solar_farm_operations"
+        },
+        {
+          "symbol": "sh600886",
+          "code": "600886",
+          "name": "国投电力",
+          "role": "reference",
+          "node": "hydro_operations"
+        },
+        {
+          "symbol": "sh600027",
+          "code": "600027",
+          "name": "华电国际",
+          "role": "reference",
+          "node": "thermal_operations"
+        }
+      ]
+    },
+    "grid_equipment": {
+      "display_name": "电网设备",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh600406",
+          "code": "600406",
+          "name": "国电南瑞",
+          "role": "leader",
+          "node": "grid_automation_protection"
+        },
+        {
+          "symbol": "sz000400",
+          "code": "000400",
+          "name": "许继电气",
+          "role": "core",
+          "node": "grid_automation_protection"
+        },
+        {
+          "symbol": "sh601126",
+          "code": "601126",
+          "name": "四方股份",
+          "role": "core",
+          "node": "grid_automation_protection"
+        },
+        {
+          "symbol": "sh600312",
+          "code": "600312",
+          "name": "平高电气",
+          "role": "core",
+          "node": "transmission_primary_equipment"
+        },
+        {
+          "symbol": "sh601179",
+          "code": "601179",
+          "name": "中国西电",
+          "role": "core",
+          "node": "transmission_primary_equipment"
+        },
+        {
+          "symbol": "sz002028",
+          "code": "002028",
+          "name": "思源电气",
+          "role": "core",
+          "node": "transmission_primary_equipment"
+        },
+        {
+          "symbol": "sh688676",
+          "code": "688676",
+          "name": "金盘科技",
+          "role": "core",
+          "node": "distribution_equipment"
+        },
+        {
+          "symbol": "sz002270",
+          "code": "002270",
+          "name": "华明装备",
+          "role": "reference",
+          "node": "distribution_equipment"
+        }
+      ]
+    },
+    "precious_metals": {
+      "display_name": "贵金属资源",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh600547",
+          "code": "600547",
+          "name": "山东黄金",
+          "role": "leader",
+          "node": "gold_mining"
+        },
+        {
+          "symbol": "sh600489",
+          "code": "600489",
+          "name": "中金黄金",
+          "role": "core",
+          "node": "gold_mining"
+        },
+        {
+          "symbol": "sh600988",
+          "code": "600988",
+          "name": "赤峰黄金",
+          "role": "core",
+          "node": "gold_mining"
+        },
+        {
+          "symbol": "sz002155",
+          "code": "002155",
+          "name": "湖南黄金",
+          "role": "core",
+          "node": "gold_antimony_mixed"
+        },
+        {
+          "symbol": "sz000975",
+          "code": "000975",
+          "name": "山金国际",
+          "role": "leader",
+          "node": "gold_mining"
+        },
+        {
+          "symbol": "sz000603",
+          "code": "000603",
+          "name": "盛达资源",
+          "role": "core",
+          "node": "silver_mining"
+        }
+      ]
+    },
+    "strategic_resource_materials": {
+      "display_name": "战略稀土/钨与磁材",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh600111",
+          "code": "600111",
+          "name": "北方稀土",
+          "role": "leader",
+          "node": "rare_earth_resources"
+        },
+        {
+          "symbol": "sz000831",
+          "code": "000831",
+          "name": "中国稀土",
+          "role": "core",
+          "node": "rare_earth_resources"
+        },
+        {
+          "symbol": "sh600549",
+          "code": "600549",
+          "name": "厦门钨业",
+          "role": "leader",
+          "node": "tungsten_resources"
+        },
+        {
+          "symbol": "sz000657",
+          "code": "000657",
+          "name": "中钨高新",
+          "role": "core",
+          "node": "tungsten_carbide_tools"
+        },
+        {
+          "symbol": "sh600392",
+          "code": "600392",
+          "name": "盛和资源",
+          "role": "core",
+          "node": "rare_earth_resources"
+        },
+        {
+          "symbol": "sh600259",
+          "code": "600259",
+          "name": "中稀有色",
+          "role": "core",
+          "node": "rare_earth_resources"
+        },
+        {
+          "symbol": "sz300748",
+          "code": "300748",
+          "name": "金力永磁",
+          "role": "core",
+          "node": "rare_earth_magnets"
+        },
+        {
+          "symbol": "sz002378",
+          "code": "002378",
+          "name": "章源钨业",
+          "role": "core",
+          "node": "tungsten_resources_tools"
+        }
+      ]
+    },
+    "industrial_metals": {
+      "display_name": "工业金属",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh601899",
+          "code": "601899",
+          "name": "紫金矿业",
+          "role": "leader",
+          "node": "copper_mining"
+        },
+        {
+          "symbol": "sh603993",
+          "code": "603993",
+          "name": "洛阳钼业",
+          "role": "core",
+          "node": "copper_cobalt_mining"
+        },
+        {
+          "symbol": "sh600362",
+          "code": "600362",
+          "name": "江西铜业",
+          "role": "core",
+          "node": "copper_integrated"
+        },
+        {
+          "symbol": "sz000630",
+          "code": "000630",
+          "name": "铜陵有色",
+          "role": "core",
+          "node": "copper_integrated"
+        },
+        {
+          "symbol": "sh601600",
+          "code": "601600",
+          "name": "中国铝业",
+          "role": "leader",
+          "node": "aluminum_alumina"
+        },
+        {
+          "symbol": "sz000807",
+          "code": "000807",
+          "name": "云铝股份",
+          "role": "core",
+          "node": "aluminum_smelting"
+        },
+        {
+          "symbol": "sz000960",
+          "code": "000960",
+          "name": "锡业股份",
+          "role": "core",
+          "node": "tin_resources"
+        },
+        {
+          "symbol": "sz000933",
+          "code": "000933",
+          "name": "神火股份",
+          "role": "reference",
+          "node": "aluminum_coal_mixed"
+        }
+      ]
+    },
+    "photovoltaic_chain": {
+      "display_name": "光伏制造产业链",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sz300274",
+          "code": "300274",
+          "name": "阳光电源",
+          "role": "leader",
+          "node": "pv_inverters"
+        },
+        {
+          "symbol": "sh601012",
+          "code": "601012",
+          "name": "隆基绿能",
+          "role": "leader",
+          "node": "pv_wafer_cell_module"
+        },
+        {
+          "symbol": "sh600438",
+          "code": "600438",
+          "name": "通威股份",
+          "role": "core",
+          "node": "pv_silicon_cells"
+        },
+        {
+          "symbol": "sz002129",
+          "code": "002129",
+          "name": "TCL中环",
+          "role": "core",
+          "node": "pv_wafers"
+        },
+        {
+          "symbol": "sh603806",
+          "code": "603806",
+          "name": "福斯特",
+          "role": "core",
+          "node": "pv_encapsulation_materials"
+        },
+        {
+          "symbol": "sz002459",
+          "code": "002459",
+          "name": "晶澳科技",
+          "role": "core",
+          "node": "pv_cells_modules"
+        }
+      ]
+    },
+    "wind_power_chain": {
+      "display_name": "风电制造产业链",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sz002202",
+          "code": "002202",
+          "name": "金风科技",
+          "role": "leader",
+          "node": "turbine_oem"
+        },
+        {
+          "symbol": "sh601615",
+          "code": "601615",
+          "name": "明阳智能",
+          "role": "core",
+          "node": "turbine_oem_offshore"
+        },
+        {
+          "symbol": "sh688349",
+          "code": "688349",
+          "name": "三一重能",
+          "role": "core",
+          "node": "turbine_oem_onshore"
+        },
+        {
+          "symbol": "sz300850",
+          "code": "300850",
+          "name": "新强联",
+          "role": "core",
+          "node": "bearing_drivetrain"
+        },
+        {
+          "symbol": "sh603606",
+          "code": "603606",
+          "name": "东方电缆",
+          "role": "core",
+          "node": "subsea_cable"
+        },
+        {
+          "symbol": "sz002487",
+          "code": "002487",
+          "name": "大金重工",
+          "role": "core",
+          "node": "offshore_foundation"
+        },
+        {
+          "symbol": "sz002531",
+          "code": "002531",
+          "name": "天顺风能",
+          "role": "core",
+          "node": "tower_blade"
+        },
+        {
+          "symbol": "sz301155",
+          "code": "301155",
+          "name": "海力风电",
+          "role": "reference",
+          "node": "offshore_foundation"
+        }
+      ]
+    },
+    "real_estate_chain": {
+      "display_name": "地产开发与运营服务",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh600048",
+          "code": "600048",
+          "name": "保利发展",
+          "role": "leader",
+          "node": "residential_development"
+        },
+        {
+          "symbol": "sz001979",
+          "code": "001979",
+          "name": "招商蛇口",
+          "role": "leader",
+          "node": "residential_development"
+        },
+        {
+          "symbol": "sz002244",
+          "code": "002244",
+          "name": "滨江集团",
+          "role": "core",
+          "node": "residential_development"
+        },
+        {
+          "symbol": "sh601155",
+          "code": "601155",
+          "name": "新城控股",
+          "role": "core",
+          "node": "residential_development_mall"
+        },
+        {
+          "symbol": "sh600895",
+          "code": "600895",
+          "name": "张江高科",
+          "role": "core",
+          "node": "industrial_park_operations"
+        },
+        {
+          "symbol": "sz001914",
+          "code": "001914",
+          "name": "招商积余",
+          "role": "core",
+          "node": "property_management"
+        },
+        {
+          "symbol": "sz000002",
+          "code": "000002",
+          "name": "万科A",
+          "role": "reference",
+          "node": "residential_development"
+        },
+        {
+          "symbol": "sz000560",
+          "code": "000560",
+          "name": "我爱我家",
+          "role": "reference",
+          "node": "property_services"
+        }
+      ]
+    },
+    "food_beverage": {
+      "display_name": "食品饮料",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh600519",
+          "code": "600519",
+          "name": "贵州茅台",
+          "role": "leader",
+          "node": "baijiu"
+        },
+        {
+          "symbol": "sz000858",
+          "code": "000858",
+          "name": "五粮液",
+          "role": "core",
+          "node": "baijiu"
+        },
+        {
+          "symbol": "sz002304",
+          "code": "002304",
+          "name": "洋河股份",
+          "role": "core",
+          "node": "baijiu"
+        },
+        {
+          "symbol": "sh600887",
+          "code": "600887",
+          "name": "伊利股份",
+          "role": "core",
+          "node": "dairy"
+        },
+        {
+          "symbol": "sh603288",
+          "code": "603288",
+          "name": "海天味业",
+          "role": "core",
+          "node": "condiments"
+        },
+        {
+          "symbol": "sh600809",
+          "code": "600809",
+          "name": "山西汾酒",
+          "role": "core",
+          "node": "baijiu"
+        }
+      ]
+    },
+    "optics_display": {
+      "display_name": "光学/显示产业链",
+      "members_version": "2026-11-11",
+      "members": [
+        {
+          "symbol": "sz000725",
+          "code": "000725",
+          "name": "京东方A",
+          "role": "leader",
+          "node": "display_panels"
+        },
+        {
+          "symbol": "sz000100",
+          "code": "000100",
+          "name": "TCL科技",
+          "role": "leader",
+          "node": "display_panels"
+        },
+        {
+          "symbol": "sh600707",
+          "code": "600707",
+          "name": "彩虹股份",
+          "role": "core",
+          "node": "display_panels"
+        },
+        {
+          "symbol": "sz002876",
+          "code": "002876",
+          "name": "三利谱",
+          "role": "core",
+          "node": "display_polarizers"
+        },
+        {
+          "symbol": "sh688150",
+          "code": "688150",
+          "name": "莱特光电",
+          "role": "core",
+          "node": "oled_materials"
+        },
+        {
+          "symbol": "sz002387",
+          "code": "002387",
+          "name": "维信诺",
+          "role": "core",
+          "node": "display_panels"
+        },
+        {
+          "symbol": "sh603773",
+          "code": "603773",
+          "name": "沃格光电",
+          "role": "reference",
+          "node": "display_glass_substrates"
+        },
+        {
+          "symbol": "sz002273",
+          "code": "002273",
+          "name": "水晶光电",
+          "role": "leader",
+          "node": "optics_components"
+        },
+        {
+          "symbol": "sh688127",
+          "code": "688127",
+          "name": "蓝特光学",
+          "role": "core",
+          "node": "optics_components"
+        },
+        {
+          "symbol": "sz002036",
+          "code": "002036",
+          "name": "联创电子",
+          "role": "core",
+          "node": "optics_components"
+        }
+      ]
+    },
+    "agriculture_production_chain": {
+      "display_name": "农业生产/种养饲料",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sz000998",
+          "code": "000998",
+          "name": "隆平高科",
+          "role": "leader",
+          "node": "crop_seeds"
+        },
+        {
+          "symbol": "sz002041",
+          "code": "002041",
+          "name": "登海种业",
+          "role": "core",
+          "node": "crop_seeds"
+        },
+        {
+          "symbol": "sz002714",
+          "code": "002714",
+          "name": "牧原股份",
+          "role": "leader",
+          "node": "hog_breeding"
+        },
+        {
+          "symbol": "sz300498",
+          "code": "300498",
+          "name": "温氏股份",
+          "role": "core",
+          "node": "hog_breeding"
+        },
+        {
+          "symbol": "sh600598",
+          "code": "600598",
+          "name": "北大荒",
+          "role": "leader",
+          "node": "farmland_crop_operations"
+        },
+        {
+          "symbol": "sz002311",
+          "code": "002311",
+          "name": "海大集团",
+          "role": "leader",
+          "node": "aquatic_feed"
+        }
+      ]
+    },
+    "media_content_platforms": {
+      "display_name": "传媒/内容与平台",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sz002555",
+          "code": "002555",
+          "name": "三七互娱",
+          "role": "leader",
+          "node": "game_development_publishing"
+        },
+        {
+          "symbol": "sz002517",
+          "code": "002517",
+          "name": "恺英网络",
+          "role": "core",
+          "node": "game_development_publishing"
+        },
+        {
+          "symbol": "sz300251",
+          "code": "300251",
+          "name": "光线传媒",
+          "role": "leader",
+          "node": "film_content"
+        },
+        {
+          "symbol": "sz002739",
+          "code": "002739",
+          "name": "儒意电影",
+          "role": "core",
+          "node": "film_content"
+        },
+        {
+          "symbol": "sh601928",
+          "code": "601928",
+          "name": "凤凰传媒",
+          "role": "leader",
+          "node": "educational_publishing"
+        },
+        {
+          "symbol": "sh601949",
+          "code": "601949",
+          "name": "中国出版",
+          "role": "core",
+          "node": "general_publishing"
+        },
+        {
+          "symbol": "sz002027",
+          "code": "002027",
+          "name": "分众传媒",
+          "role": "leader",
+          "node": "advertising_media_network"
+        },
+        {
+          "symbol": "sz300413",
+          "code": "300413",
+          "name": "芒果超媒",
+          "role": "leader",
+          "node": "video_content_platform"
+        }
+      ]
+    },
+    "automotive_chain": {
+      "display_name": "汽车/智能化产业链",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sz002594",
+          "code": "002594",
+          "name": "比亚迪",
+          "role": "leader",
+          "node": "electric_passenger_vehicle"
+        },
+        {
+          "symbol": "sh601127",
+          "code": "601127",
+          "name": "赛力斯",
+          "role": "core",
+          "node": "electric_passenger_vehicle"
+        },
+        {
+          "symbol": "sz000625",
+          "code": "000625",
+          "name": "长安汽车",
+          "role": "core",
+          "node": "integrated_passenger_vehicle"
+        },
+        {
+          "symbol": "sz002920",
+          "code": "002920",
+          "name": "德赛西威",
+          "role": "leader",
+          "node": "vehicle_cockpit_adas"
+        },
+        {
+          "symbol": "sh688326",
+          "code": "688326",
+          "name": "经纬恒润-W",
+          "role": "core",
+          "node": "vehicle_cockpit_adas"
+        },
+        {
+          "symbol": "sh603786",
+          "code": "603786",
+          "name": "科博达",
+          "role": "core",
+          "node": "vehicle_control_electronics"
+        },
+        {
+          "symbol": "sh603596",
+          "code": "603596",
+          "name": "伯特利",
+          "role": "leader",
+          "node": "brake_chassis_control"
+        },
+        {
+          "symbol": "sh603197",
+          "code": "603197",
+          "name": "保隆科技",
+          "role": "core",
+          "node": "chassis_sensing"
+        }
+      ]
+    },
+    "financial_services": {
+      "display_name": "金融服务（银行保险证券）",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh600036",
+          "code": "600036",
+          "name": "招商银行",
+          "role": "leader",
+          "node": "joint_stock_banks"
+        },
+        {
+          "symbol": "sh601398",
+          "code": "601398",
+          "name": "工商银行",
+          "role": "core",
+          "node": "state_owned_banks"
+        },
+        {
+          "symbol": "sh601628",
+          "code": "601628",
+          "name": "中国人寿",
+          "role": "leader",
+          "node": "life_health_insurance"
+        },
+        {
+          "symbol": "sh601318",
+          "code": "601318",
+          "name": "中国平安",
+          "role": "core",
+          "node": "integrated_insurance"
+        },
+        {
+          "symbol": "sh600030",
+          "code": "600030",
+          "name": "中信证券",
+          "role": "leader",
+          "node": "integrated_securities"
+        },
+        {
+          "symbol": "sh601688",
+          "code": "601688",
+          "name": "华泰证券",
+          "role": "core",
+          "node": "integrated_securities"
+        }
+      ]
+    },
+    "robotics_industrial_automation": {
+      "display_name": "机器人/工业自动化产业链",
+      "members_version": "2026-10-20",
+      "members": [
+        {
+          "symbol": "sh688836",
+          "code": "688836",
+          "name": "宇树科技",
+          "role": "leader",
+          "node": "humanoid_quadruped_oem"
+        },
+        {
+          "symbol": "sz300124",
+          "code": "300124",
+          "name": "汇川技术",
+          "role": "core",
+          "node": "industrial_control"
+        },
+        {
+          "symbol": "sh688322",
+          "code": "688322",
+          "name": "奥比中光",
+          "role": "core",
+          "node": "robot_3d_vision"
+        },
+        {
+          "symbol": "sz002747",
+          "code": "002747",
+          "name": "埃斯顿",
+          "role": "core",
+          "node": "industrial_robot_oem"
+        },
+        {
+          "symbol": "sz300607",
+          "code": "300607",
+          "name": "拓斯达",
+          "role": "core",
+          "node": "robot_system_integration"
+        },
+        {
+          "symbol": "sh688165",
+          "code": "688165",
+          "name": "埃夫特",
+          "role": "core",
+          "node": "industrial_robot_oem"
+        },
+        {
+          "symbol": "sh688017",
+          "code": "688017",
+          "name": "绿的谐波",
+          "role": "core",
+          "node": "precision_reducers"
+        },
+        {
+          "symbol": "sh603728",
+          "code": "603728",
+          "name": "鸣志电器",
+          "role": "core",
+          "node": "motion_motors"
+        },
+        {
+          "symbol": "sz002472",
+          "code": "002472",
+          "name": "双环传动",
+          "role": "core",
+          "node": "precision_transmission"
+        },
+        {
+          "symbol": "sh603915",
+          "code": "603915",
+          "name": "国茂股份",
+          "role": "reference",
+          "node": "precision_reducers"
+        }
+      ]
+    },
+    "construction_machinery_chain": {
+      "display_name": "工程机械整机/部件",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh600031",
+          "code": "600031",
+          "name": "三一重工",
+          "role": "leader",
+          "node": "construction_machinery_oem"
+        },
+        {
+          "symbol": "sz000157",
+          "code": "000157",
+          "name": "中联重科",
+          "role": "core",
+          "node": "construction_machinery_oem"
+        },
+        {
+          "symbol": "sz000425",
+          "code": "000425",
+          "name": "徐工机械",
+          "role": "core",
+          "node": "construction_machinery_oem"
+        },
+        {
+          "symbol": "sz000528",
+          "code": "000528",
+          "name": "柳工",
+          "role": "core",
+          "node": "construction_machinery_oem"
+        },
+        {
+          "symbol": "sz000680",
+          "code": "000680",
+          "name": "山推股份",
+          "role": "core",
+          "node": "construction_machinery_oem"
+        },
+        {
+          "symbol": "sh601100",
+          "code": "601100",
+          "name": "恒立液压",
+          "role": "core",
+          "node": "hydraulic_components"
+        }
+      ]
+    },
+    "infrastructure_engineering": {
+      "display_name": "基建/能源工程施工",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh601668",
+          "code": "601668",
+          "name": "中国建筑",
+          "role": "leader",
+          "node": "building_construction"
+        },
+        {
+          "symbol": "sh601800",
+          "code": "601800",
+          "name": "中国交建",
+          "role": "core",
+          "node": "transport_civil_construction"
+        },
+        {
+          "symbol": "sh601186",
+          "code": "601186",
+          "name": "中国铁建",
+          "role": "core",
+          "node": "transport_civil_construction"
+        },
+        {
+          "symbol": "sh601390",
+          "code": "601390",
+          "name": "中国中铁",
+          "role": "core",
+          "node": "transport_civil_construction"
+        },
+        {
+          "symbol": "sh601669",
+          "code": "601669",
+          "name": "中国电建",
+          "role": "core",
+          "node": "power_infrastructure_epc"
+        },
+        {
+          "symbol": "sh601117",
+          "code": "601117",
+          "name": "中国化学",
+          "role": "core",
+          "node": "chemical_infrastructure_epc"
+        }
+      ]
+    },
+    "transport_asset_operators": {
+      "display_name": "公路/铁路/机场运营",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sz001965",
+          "code": "001965",
+          "name": "招商公路",
+          "role": "leader",
+          "node": "toll_road_operations"
+        },
+        {
+          "symbol": "sh601816",
+          "code": "601816",
+          "name": "京沪高铁",
+          "role": "leader",
+          "node": "passenger_rail_operations"
+        },
+        {
+          "symbol": "sh600009",
+          "code": "600009",
+          "name": "上海机场",
+          "role": "leader",
+          "node": "airport_operations"
+        },
+        {
+          "symbol": "sh600377",
+          "code": "600377",
+          "name": "宁沪高速",
+          "role": "core",
+          "node": "toll_road_operations"
+        },
+        {
+          "symbol": "sh600012",
+          "code": "600012",
+          "name": "皖通高速",
+          "role": "core",
+          "node": "toll_road_operations"
+        },
+        {
+          "symbol": "sz000089",
+          "code": "000089",
+          "name": "深圳机场",
+          "role": "core",
+          "node": "airport_operations"
+        },
+        {
+          "symbol": "sh601006",
+          "code": "601006",
+          "name": "大秦铁路",
+          "role": "core",
+          "node": "freight_rail_operations"
+        }
+      ]
+    },
+    "shipping_port_chain": {
+      "display_name": "航运/港口产业链",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh600026",
+          "code": "600026",
+          "name": "中远海能",
+          "role": "leader",
+          "node": "crude_tanker"
+        },
+        {
+          "symbol": "sh601975",
+          "code": "601975",
+          "name": "招商南油",
+          "role": "core",
+          "node": "product_tanker"
+        },
+        {
+          "symbol": "sh601919",
+          "code": "601919",
+          "name": "中远海控",
+          "role": "leader",
+          "node": "container_shipping"
+        },
+        {
+          "symbol": "sh603162",
+          "code": "603162",
+          "name": "海通发展",
+          "role": "leader",
+          "node": "dry_bulk_shipping"
+        },
+        {
+          "symbol": "sh601298",
+          "code": "601298",
+          "name": "青岛港",
+          "role": "leader",
+          "node": "integrated_port"
+        },
+        {
+          "symbol": "sh601000",
+          "code": "601000",
+          "name": "唐山港",
+          "role": "core",
+          "node": "bulk_cargo_port"
+        },
+        {
+          "symbol": "sh601872",
+          "code": "601872",
+          "name": "招商轮船",
+          "role": "core",
+          "node": "mixed_shipping_fleet"
+        }
+      ]
+    },
+    "innovative_pharma_life_sciences": {
+      "display_name": "创新医药/研发服务/疫苗",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh600276",
+          "code": "600276",
+          "name": "恒瑞医药",
+          "role": "leader",
+          "node": "innovative_drug_products"
+        },
+        {
+          "symbol": "sh688235",
+          "code": "688235",
+          "name": "百济神州",
+          "role": "core",
+          "node": "innovative_drug_products"
+        },
+        {
+          "symbol": "sh688180",
+          "code": "688180",
+          "name": "君实生物-U",
+          "role": "core",
+          "node": "innovative_drug_products"
+        },
+        {
+          "symbol": "sh688578",
+          "code": "688578",
+          "name": "艾力斯",
+          "role": "core",
+          "node": "innovative_drug_products"
+        },
+        {
+          "symbol": "sh603259",
+          "code": "603259",
+          "name": "药明康德",
+          "role": "leader",
+          "node": "integrated_cro_cdmo"
+        },
+        {
+          "symbol": "sz300759",
+          "code": "300759",
+          "name": "康龙化成",
+          "role": "core",
+          "node": "integrated_cro_cdmo"
+        },
+        {
+          "symbol": "sz300347",
+          "code": "300347",
+          "name": "泰格医药",
+          "role": "core",
+          "node": "clinical_cro"
+        },
+        {
+          "symbol": "sz300122",
+          "code": "300122",
+          "name": "智飞生物",
+          "role": "leader",
+          "node": "vaccine_products"
+        }
+      ]
+    },
+    "commercial_aerospace": {
+      "display_name": "商业航天产业链",
+      "members_version": "2026-10-14",
+      "members": [
+        {
+          "symbol": "sh600118",
+          "code": "600118",
+          "name": "中国卫星",
+          "role": "leader",
+          "node": "satellite_assembly_payload"
+        },
+        {
+          "symbol": "sz300762",
+          "code": "300762",
+          "name": "上海瀚讯",
+          "role": "core",
+          "node": "satellite_assembly_payload"
+        },
+        {
+          "symbol": "sz001270",
+          "code": "001270",
+          "name": "铖昌科技",
+          "role": "core",
+          "node": "upstream_components"
+        },
+        {
+          "symbol": "sz002025",
+          "code": "002025",
+          "name": "航天电器",
+          "role": "core",
+          "node": "upstream_components"
+        },
+        {
+          "symbol": "sh600879",
+          "code": "600879",
+          "name": "航天电子",
+          "role": "core",
+          "node": "rocket_launch"
+        },
+        {
+          "symbol": "sz002465",
+          "code": "002465",
+          "name": "海格通信",
+          "role": "core",
+          "node": "ground_equipment_app"
+        },
+        {
+          "symbol": "sh688102",
+          "code": "688102",
+          "name": "斯瑞新材",
+          "role": "reference",
+          "node": "rocket_launch"
+        },
+        {
+          "symbol": "sz301005",
+          "code": "301005",
+          "name": "超捷股份",
+          "role": "reference",
+          "node": "rocket_launch"
+        }
+      ]
+    }
+  },
+  "node_labels": {
+    "advertising_media_network": "广告媒体网络",
+    "ai_accelerator": "AI加速器",
+    "ai_vertical_applications": "AI垂直应用",
+    "airport_operations": "机场运营",
+    "aluminum_alumina": "铝及氧化铝",
+    "aluminum_coal_mixed": "铝煤联营",
+    "aluminum_smelting": "电解铝",
+    "aquatic_feed": "水产饲料",
+    "baijiu": "白酒",
+    "base_station_rf": "基站射频",
+    "battery_fluorine_materials": "电池含氟材料",
+    "bearing_drivetrain": "轴承与传动",
+    "brake_chassis_control": "制动与底盘控制",
+    "broadband_cpe": "宽带终端",
+    "building_construction": "建筑施工",
+    "bulk_cargo_port": "散货港口",
+    "chassis_sensing": "底盘感知",
+    "chemical_infrastructure_epc": "化工基础设施总包",
+    "clean_plating": "清洗电镀",
+    "clinical_cro": "临床研发外包",
+    "cmp_thinning": "化学机械抛光及减薄",
+    "coal_chemical_products": "煤化工产品",
+    "coat_develop_clean": "涂胶显影清洗",
+    "coking_coal": "焦煤",
+    "communication_connector_components": "通信连接器部件",
+    "communication_connectors": "通信连接器",
+    "compute_network_systems": "算力网络系统",
+    "condiments": "调味品",
+    "construction_machinery_oem": "工程机械整机",
+    "container_shipping": "集装箱航运",
+    "copper_clad_laminate": "覆铜板",
+    "copper_cobalt_mining": "铜钴采矿",
+    "copper_integrated": "铜一体化",
+    "copper_mining": "铜矿",
+    "core_network_dispatch": "核心网调度",
+    "cpu_dcu": "CPU/DCU",
+    "crop_seeds": "作物种子",
+    "crude_tanker": "原油运输",
+    "dairy": "乳制品",
+    "data_cables_connection_products": "数据线缆与连接产品",
+    "data_center_interconnect": "数据中心互联",
+    "data_center_thermal": "数据中心散热",
+    "deposition": "薄膜沉积",
+    "dielectric_materials": "介电材料",
+    "display_glass_substrates": "显示玻璃基板",
+    "display_materials": "显示材料",
+    "display_mature_foundry": "显示与成熟制程代工",
+    "display_panels": "显示面板",
+    "display_polarizers": "偏光片",
+    "distribution_equipment": "配电设备",
+    "dry_bulk_shipping": "干散货航运",
+    "edge_ai_soc": "边缘AI芯片",
+    "educational_publishing": "教育出版",
+    "electric_passenger_vehicle": "电动乘用车",
+    "electrode_materials": "电极材料",
+    "electronic_ceramic_components": "电子陶瓷元件",
+    "engineering": "工程建设",
+    "enterprise_software": "企业软件",
+    "etch": "刻蚀",
+    "farmland_crop_operations": "农田与作物经营",
+    "film_content": "影视内容",
+    "freight_rail_operations": "铁路货运",
+    "game_development_publishing": "游戏研发发行",
+    "general_publishing": "综合出版",
+    "gold_antimony_mixed": "金锑矿",
+    "gold_mining": "金矿",
+    "gpu": "GPU",
+    "grid_automation_protection": "电网自动化与保护",
+    "ground_equipment_app": "地面设备与应用",
+    "high_speed_copper_cable_assembly": "高速铜缆组件",
+    "high_speed_io_connectors_cages": "高速接口连接器与笼体",
+    "hog_breeding": "生猪养殖",
+    "humanoid_quadruped_oem": "人形与四足机器人整机",
+    "hydraulic_components": "液压元件",
+    "hydro_operations": "水电运营",
+    "industrial_control": "工业控制",
+    "industrial_park_operations": "产业园运营",
+    "industrial_robot_oem": "工业机器人整机",
+    "industrial_software": "工业软件",
+    "innovative_drug_products": "创新药",
+    "inspection_metrology": "检测与量测",
+    "institutional_financial_it": "机构金融IT",
+    "integrated_carrier_network": "综合电信运营",
+    "integrated_cro_cdmo": "综合研发外包与生产服务",
+    "integrated_insurance": "综合保险",
+    "integrated_passenger_vehicle": "综合乘用车",
+    "integrated_port": "综合港口",
+    "integrated_securities": "综合证券",
+    "it_services": "IT服务",
+    "joint_stock_banks": "股份制银行",
+    "life_health_insurance": "寿险与健康险",
+    "logic_foundry": "逻辑芯片代工",
+    "mdi_polyurethane": "MDI与聚氨酯",
+    "memory_fabless_design": "存储芯片设计",
+    "memory_interface": "存储接口",
+    "memory_module": "存储模组",
+    "memory_origin_die": "存储原厂晶粒",
+    "mems_foundry": "MEMS代工",
+    "mixed_shipping_fleet": "综合船队",
+    "mlcc_manufacturing": "多层陶瓷电容器",
+    "motion_motors": "运动控制电机",
+    "network_construction_maintenance": "网络建设与运维",
+    "network_security": "网络安全",
+    "nuclear_operations": "核电运营",
+    "office_subscription": "办公软件订阅",
+    "offshore_foundation": "海上风电基础",
+    "oled_materials": "OLED材料",
+    "optical_chip": "光芯片",
+    "optical_devices": "光器件",
+    "optical_module": "光模块",
+    "optics_components": "光学元件",
+    "passenger_rail_operations": "铁路客运",
+    "pcb_manufacturing": "印制电路板制造",
+    "platform_frontend": "平台前端",
+    "polyester": "聚酯",
+    "power_auto_foundry": "功率与汽车芯片代工",
+    "power_infrastructure_epc": "电力基础设施总包",
+    "precision_reducers": "精密减速器",
+    "precision_transmission": "精密传动",
+    "preform_fiber": "光纤预制棒与光纤",
+    "process_materials": "工艺材料",
+    "processor_ip_custom": "处理器IP与定制",
+    "product_tanker": "成品油运输",
+    "property_management": "物业管理",
+    "property_services": "物业服务",
+    "pv_cells_modules": "光伏电池与组件",
+    "pv_encapsulation_materials": "光伏封装材料",
+    "pv_inverters": "光伏逆变器",
+    "pv_silicon_cells": "光伏硅电池",
+    "pv_wafer_cell_module": "光伏硅片电池组件",
+    "pv_wafers": "光伏硅片",
+    "rare_earth_magnets": "稀土永磁",
+    "rare_earth_resources": "稀土资源",
+    "refining": "炼化",
+    "refrigerants": "制冷剂",
+    "residential_development": "住宅开发",
+    "residential_development_mall": "住宅与商业地产开发",
+    "retail_financial_information": "零售金融信息",
+    "robot_3d_vision": "机器人三维视觉",
+    "robot_system_integration": "机器人系统集成",
+    "rocket_launch": "火箭发射",
+    "satellite_assembly_payload": "卫星总装与载荷",
+    "server_manufacturing": "服务器制造",
+    "server_systems": "服务器系统",
+    "silver_mining": "银矿",
+    "solar_farm_operations": "光伏电站运营",
+    "specialty_cable": "特种电缆",
+    "specialty_foundry": "特色工艺代工",
+    "specialty_manufacturing": "专用制造",
+    "state_owned_banks": "国有银行",
+    "subsea_cable": "海底光缆",
+    "terrestrial_fiber_cable": "陆地光缆",
+    "thermal_coal": "动力煤",
+    "thermal_operations": "火电运营",
+    "tin_resources": "锡资源",
+    "titanium_dioxide": "钛白粉",
+    "toll_road_operations": "收费公路运营",
+    "tower_blade": "塔筒与叶片",
+    "transmission_access": "传输与接入",
+    "transmission_primary_equipment": "输变电一次设备",
+    "transport_civil_construction": "交通土建",
+    "tungsten_carbide_tools": "硬质合金刀具",
+    "tungsten_resources": "钨资源",
+    "tungsten_resources_tools": "钨资源与刀具",
+    "turbine_oem": "风机整机",
+    "turbine_oem_offshore": "海上风机整机",
+    "turbine_oem_onshore": "陆上风机整机",
+    "upstream": "上游环节",
+    "upstream_components": "上游部件",
+    "vaccine_products": "疫苗",
+    "vehicle_cockpit_adas": "智能座舱与辅助驾驶",
+    "vehicle_control_electronics": "车控电子",
+    "video_content_platform": "视频内容平台",
+    "wind_farm_operations": "风电场运营"
+  },
+  "role_labels": {
+    "leader": "龙头",
+    "core": "核心",
+    "elastic": "弹性",
+    "reference": "参照"
+  }
+}

@@ -127,6 +127,8 @@
     </div>
     <details class="rotation-panel" id="rotation-panel">
       <summary>动态板块核心轮动矩阵 <small>近 15 个交易日</small></summary>
+      <!--QUALIFICATION_NAV-->
+      <div id="rotation-standard-view">
       <div id="rotation-filters" class="rotation-filters" role="group" aria-label="轮动状态筛选"></div>
       <div class="rotation-controls"><label>指标 <select id="rotation-metric"><option value="excess">相对超额（%）</option><option value="relVolRatio">相对放量（×）</option><option value="ma20Breadth">MA20 广度（%）</option></select></label>
         <input type="search" id="rotation-search" aria-label="筛选动态板块" placeholder="搜索板块名称">
@@ -134,8 +136,15 @@
         <small id="rotation-count"></small><span id="rotation-gap-control" hidden><label><input type="checkbox" id="rotation-show-gaps">显示缺档日期</label></span></div>
       <p id="rotation-summary" class="panel-note"></p><div class="rotation-scroll" id="rotation-matrix"></div>
       <div id="rotation-members"></div><p class="panel-note" id="rotation-status" role="status"></p>
+      </div>
+      <!--QUALIFICATION_VIEW-->
     </details>
+    <section class="direction-panel" aria-labelledby="direction-heading">
+      <h2 id="direction-heading">未归类新主线</h2>
+      <div id="watch-directions"></div>
+    </section>
     <!--REPLAY-->
+    <!--JUDGMENTS-->
     <div id="watch-empty" class="empty" hidden>该日尚无已归档观察池。</div>
     <div id="watch-content" hidden>
       <form id="watch-adjust-form" class="filters watch-adjust" hidden>

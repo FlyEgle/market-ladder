@@ -147,6 +147,15 @@ def intraday(symbol, day, *, include_quote=False):
     if (len(fields) > 47 and fields[2] == symbol[2:]
             and str(fields[30])[:8] == day.strftime("%Y%m%d")):
         quote = {"reference": number(fields[4]), "upper": number(fields[47])}
-        if (cash := number(fields[37])) is not None:
+        for key, index in (("close", 3), ("open", 5), ("high", 33), ("low", 34)):
+            value = number(fields[index])
+            if value is not None and value > 0:
+                quote[key] = value
+        quote["quoteTime"] = str(fields[30])[8:14]
+        trade = str(fields[35]).split("/")
+        exact = number(trade[2]) if len(trade) == 3 else None
+        if exact is not None and exact > 0:
+            quote["amount"] = exact
+        elif (cash := number(fields[37])) is not None:
             quote["amount"] = cash * 10_000
-    return {"minute": minutes, **quote} if minutes else {}
+    return {"minute": minutes, **quote} if minutes or quote else {}

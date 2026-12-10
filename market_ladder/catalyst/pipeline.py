@@ -7,6 +7,7 @@ import json
 import logging
 import os
 import re
+import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 
@@ -45,7 +46,7 @@ from market_ladder.feeds.disclosures import (
 )
 from market_ladder.feeds.market import api_rows, bao_connection
 from market_ladder.feeds.ifind import ERROR_INTERVAL, REFRESH_INTERVAL, TOKEN_ENV, fetch_news
-from market_ladder.feeds.event_research import US_SECTORS, latest_closed_us, overnight_sectors, regulator_events
+from market_ladder.feeds.event_research import US_SECTORS, latest_closed_us, overnight_sectors, regulator_events, start_us_landscape
 
 LOG = logging.getLogger("catalyst")
 POLICY = re.compile("正式发布|印发|正式实施|正式落地|批准|通过审议|获批|投产|量产|正式启动|加征|征收|上调")
@@ -219,6 +220,37 @@ def apply_sasac_cooldown(result, last_report, midnight):
         result.setdefault("errors", []).append("国资委连续失败，今日暂停重试")
 
 
+def begin_landscape(db, now, start):
+    try:
+        return start_us_landscape(now, latest_source_report(db, "us-landscape", start - dt.timedelta(days=1)))
+    except Exception:
+        LOG.warning("美股产业链配置或缓存不可用", exc_info=True)
+        return None
+
+
+def record_landscape(db, target, phase, scan, cutoff):
+    observed = clock()
+    if observed >= cutoff:
+        return
+    try:
+        if scan is None:
+            raise ValueError("配置不可用")
+        report = scan.report()
+    except Exception:
+        LOG.warning("美股产业链本轮数据暂缺", exc_info=scan is not None)
+        report = {"state":"error", "style":"UNKNOWN", "groups":[], "macro":[], "count":0,
+                  "errors":["本轮海外研究数据不可用"], "session":latest_closed_us(observed).isoformat()}
+    try:
+        with db:
+            if not db.in_transaction:
+                db.execute("BEGIN IMMEDIATE")
+            stamp = clock()
+            if stamp < cutoff:
+                write_scan(db, target, phase, "us-landscape", report, stamp)
+    except (sqlite3.Error, ValueError, TypeError):
+        LOG.warning("海外研究快照写入失败", exc_info=True)
+
+
 def scan(db, day, phase, excluded, *, ifind_token=None):
     now = clock()
     bs = bao_connection()
@@ -265,6 +297,7 @@ def scan(db, day, phase, excluded, *, ifind_token=None):
         midnight = day_time(now.date(), dt.time())
         last_sasac = latest_source_report(db, "sasac", midnight)
         last_us = latest_source_report(db, "us-sectors", now - dt.timedelta(days=2))
+        landscape = begin_landscape(db, now, start)
         with ThreadPoolExecutor(max_workers=3) as pool:
             jobs = {"cninfo": (cninfo, source_day, target), "cls": (cls_electric, cls_start)}
             if not paused_until(db, "sasac", now) and not db.execute("""SELECT 1 FROM catalyst_scan
@@ -363,27 +396,29 @@ def scan(db, day, phase, excluded, *, ifind_token=None):
                                   items=research_items, outcomes=outcomes, rejections=rejected)
         if all(results[source]["state"] == "error" for source in ("cninfo", "cls")):
             if not previous and not research and not us.get("rows"):
+                record_landscape(db, day_key, phase, landscape, cutoff)
                 return {"state": "error", "targetDay": day_key, "message": "公告和电报采集暂不可用，请查看抓取记录"}
             if previous and not rows and not research:
                 rows, focus, rejected, research = (previous.get(name, []) for name in ("rows", "themes", "rejections", "research"))
-        stamp = clock()
         result = {"state": "partial" if (missing_pdf or missing_history or
                   any(results[source]["state"] != "ok" for source in ("cninfo", "cls"))) else "ok",
                   "rows": rows, "history": cache, "pendingPdf": missing_pdf, "themes": focus, "rejections": rejected,
                   "research": research, "usSectors": [{**row, "verified": row["symbol"] == "SMH" and bool(verified_us)}
                                                      for row in us.get("rows", [])]}
         with db:
-            if phase == "manual":
+            if not db.in_transaction:
                 db.execute("BEGIN IMMEDIATE")
-                stamp = clock()
-                if stamp >= cutoff:
-                    # An overrun must never replace an earlier valid manual draft for the same day.
-                    return {"state": "late", "targetDay": day_key}
-            elif stamp >= cutoff:
+            stamp = clock()
+            if phase == "manual" and stamp >= cutoff:
+                # An overrun must never replace an earlier valid manual draft for the same day.
+                return {"state": "late", "targetDay": day_key}
+            if stamp >= cutoff:
                 result = {"state": "late", "rows": [], "pendingPdf": missing_pdf}
             write_scan(db, day_key, phase, "system", result, stamp)
             if phase == "evening":
                 write_scan(db, day.isoformat(), "evening_done", "system", {"state": "ok", "target": day_key}, stamp)
+        if stamp < cutoff:
+            record_landscape(db, day_key, phase, landscape, cutoff)
         LOG.info("盘前催化 %s %s %s：候选 %d，待核公告 %d", day_key, phase, result["state"], len(result["rows"]), missing_pdf)
         if phase == "manual":
             return {"state": result["state"], "targetDay": day_key, "count": len(rows), "pendingPdf": missing_pdf}

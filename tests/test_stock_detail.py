@@ -107,6 +107,51 @@ class StockDetailTests(unittest.TestCase):
         rows = series(self.db,self.today,self.symbol,remote,now=now.timestamp())["minute"]
         self.assertEqual([r[3] for r in rows],[r[3] for r in points])
 
+    def test_live_day_week_year_use_snapshot_and_never_mutate_archived_detail(self):
+        old = [self.prior, 19, 22, 18, 20, 300]
+        history = {"adjustment":"2", "day":[old], "week":[old], "year":[old],
+                   "movingAverages":{"day":{}}, "dailySource":"BaoStock"}
+        save_stock_detail(self.db, self.prior, self.symbol, history)
+        saved = self.db.execute("SELECT day,payload FROM detail").fetchall()
+        quote = {"reference":20, "open":20.2, "high":21.9, "low":19.7, "close":21.6, "quoteTime":"100004",
+                 "amount":170, "minute":[["0930",20.1,None,60],["1000",21.5,None,100]]}
+        def response(requested, remote):
+            return stock_detail_response(self.db, self.symbol, self.prior, history, {},
+                                         requested=requested, now=self.now, remote=remote)
+        for _ in range(2):
+            live = response(self.today, quote)
+            self.assertTrue(live["klineLive"])
+            self.assertEqual(live["chartDay"], self.today)
+            self.assertEqual(live["day"][-1], [self.today,20.2,21.9,19.7,21.6,170])
+            self.assertEqual(live["week"], [[self.today,19,22,18,21.6,470]])
+            self.assertEqual(live["year"], live["week"])
+            self.assertFalse(live.get("movingAverages"))
+        for reference, appended in [(20.1,True),(19.9,True),(20.101,False),(19.899,False),(None,False)]:
+            guarded = response(self.today, {**quote,"reference":reference})
+            self.assertEqual(bool(guarded.get("klineLive")), appended)
+            if not appended:
+                self.assertEqual(guarded["day"], [old])
+                self.assertIn("klineLiveSkipped", guarded)
+        past = response(self.prior, {})
+        self.assertNotIn("klineLive", past)
+        self.assertEqual(past["day"], [old])
+        self.assertEqual(history["week"], [old])
+        self.assertEqual(self.db.execute("SELECT day,payload FROM detail").fetchall(), saved)
+
+    def test_new_week_year_and_minute_only_candle(self):
+        from market_ladder.workbench.live_kline import live_klines
+        old = ["2026-12-31",19,21,18,20,100]
+        history = {"day":[old], "week":[old], "year":[old], "adjustment":"2"}
+        today = "2027-01-04"
+        live = live_klines(history,today,[["0930",20.1,None,10],["0931",20.8,None,20]],{},{"previous":20})
+        for field in ("day","week","year"):
+            self.assertEqual(live[field], [old,[today,20.1,20.8,20.1,20.8,30]])
+        self.assertEqual(live_klines({**history,"day":live["day"]},today,[],{},{}),{})
+        # Calendar years may change inside the same ISO week.
+        same_iso = live_klines(history,"2027-01-01",[],{"reference":20,"close":20.5,"amount":30}, {})
+        self.assertEqual(len(same_iso["week"]),1)
+        self.assertEqual(len(same_iso["year"]),2)
+
     def test_tencent_only_attaches_same_day_quote_to_minute_data(self):
         day = dt.date.fromisoformat(self.prior)
         quote = [""] * 48
@@ -118,6 +163,10 @@ class StockDetailTests(unittest.TestCase):
             self.assertEqual((captured["upper"],captured["reference"],captured["amount"]), (26.4,24,990000))
             self.assertEqual(captured["minute"], minute_feed.intraday(self.symbol, day))
             self.assertEqual(captured["minute"][-1][3],242000)
+            quote[3], quote[5], quote[33], quote[34], quote[35] = "24.2","23.5","24.8","23.2","24.2/200/483032.72"
+            exact = minute_feed.intraday(self.symbol, day, include_quote=True)
+            self.assertEqual([exact[k] for k in ("open","high","low","close","amount")],
+                             [23.5,24.8,23.2,24.2,483032.72])
             quote[30] = "20261204150500"
             self.assertEqual(minute_feed.intraday(self.symbol, day, include_quote=True), {"minute":captured["minute"]})
             with self.assertRaises(ValueError):

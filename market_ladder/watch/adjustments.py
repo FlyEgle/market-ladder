@@ -229,7 +229,8 @@ def add_cluster_watch(db, excluded, target, key, code=None):
         current = read_pool(db,excluded,target=target)
         if not current or not isinstance(key,str):
             raise ValueError("该交易日暂无产业簇观察池")
-        found = db.execute("SELECT payload FROM rotation_day WHERE day=? AND group_key=?",
+        table = "curated_rotation_day" if key.startswith("curated:") else "rotation_day"
+        found = db.execute(f"SELECT payload FROM {table} WHERE day=? AND group_key=?",
                            (current["sourceDate"],key)).fetchone()
         group = json.loads(found[0]) if found else {}
         if not group:

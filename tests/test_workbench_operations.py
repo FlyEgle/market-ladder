@@ -99,6 +99,30 @@ class LocalEndpoints(unittest.TestCase):
             for invalid in ("sh600001","foo"):
                 self.assertEqual(self.http("/series?day="+today+"&symbol="+invalid)[0],404)
 
+    def test_full_and_minute_refresh_share_live_candles_and_leave_only_closed_detail_on_disk(self):
+        today, prior, symbol = "2026-12-10", "2026-12-09", "sz002642"
+        bar = [prior,12,13,11,12.74,300]
+        hist = {"adjustment":"2", "day":[bar], "week":[bar], "year":[bar],
+                "movingAverages":{"day":{}}, "intraday":[["1500",12.74,12.5,300]], "announcements":[], "news":[]}
+        raw = json.dumps(hist)
+        with self.db:
+            self.db.execute("INSERT INTO detail VALUES(?,?,?)",(prior,symbol,raw))
+            self.db.execute("INSERT INTO session VALUES(?,?)",(prior,json.dumps({"date":prior})))
+        remote = {"reference":12.74,"minute":[["0930",13,13,50],["1130",14.01,13.8,200]]}
+        with (patch.object(server.dt,"datetime",wraps=dt.datetime) as wall,
+              patch("market_ladder.workbench.series.request_chart",return_value=remote) as pull):
+            wall.now.return_value = dt.datetime.fromisoformat(today+"T12:30:00").replace(tzinfo=SHANGHAI)
+            url = "/stock-detail?day="+today+"&symbol="+symbol
+            status, full = self.http(url)
+            status2, patch_data = self.http(url+"&minutes=1&klines=1")
+            self.assertEqual((status,status2),(200,200))
+            for k in ("chartDay","day","week","year","klineLive","movingAverages"):
+                self.assertEqual(full[k],patch_data[k])
+            self.assertTrue(full["klineLive"])
+            self.assertEqual(full["week"][-1],[today,12,14.01,11,14.01,550])
+            self.assertEqual(self.db.execute("SELECT day,payload FROM detail").fetchall(),[(prior,raw)])
+            pull.assert_called_once()
+
     def test_health_delivery_summary_redaction_and_maintenance_window(self):
         day="2026-12-07"
         address=self.address

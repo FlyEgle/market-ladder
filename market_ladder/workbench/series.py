@@ -3,6 +3,7 @@
 import datetime as dt
 import json
 import time
+from bisect import bisect_left
 from collections import OrderedDict
 
 import requests
@@ -66,6 +67,19 @@ def open_minute(ticks, now):
             "amount":last[2]-start[2]}
 
 
+def with_pending(rows, pending, source_col):
+    """Only merge the uncommitted tail; the ordered trading-day prefix is already final."""
+    if not pending:
+        return rows
+    rows = list(rows)
+    first = bisect_left(rows, (min(row[0] for row in pending),))
+    tail = {(row[0], row[source_col]): row for row in rows[first:]}
+    for row in pending:
+        tail.setdefault((row[0], row[source_col]), row)
+    rows[first:] = [tail[key] for key in sorted(tail)]
+    return rows
+
+
 def minute_layers(db, day, symbol, archived, now, live_minute=None):
     """Join right-labelled minute observations without distributing a gap across bars."""
     clock = dt.datetime.fromtimestamp(now, SHANGHAI)
@@ -83,6 +97,8 @@ def minute_layers(db, day, symbol, archived, now, live_minute=None):
 
     ticks = db.execute("""SELECT stamp,price,amount,shares,source FROM sprite_ticks
         WHERE day=? AND symbol=? AND stamp<=? ORDER BY stamp,source""", (day, symbol, now)).fetchall()
+    pending = [r for r in (live_minute or {}).get("_ticks", ()) if r[0] <= now]
+    ticks = with_pending(ticks, pending, 4)
     live, ends, unreliable = {}, {}, set()
     previous = None
     for tick in ticks:
@@ -103,9 +119,9 @@ def minute_layers(db, day, symbol, archived, now, live_minute=None):
                 and bar_segment(slot - 1) == bar_segment(slot)):
             row[2] = ends[slot][2] - prior[2]
 
-    if (current_day and live_minute and minute_slot(now) == live_minute["slot"]
+    if (current_day and live_minute and minute_slot(now) == live_minute.get("slot")
             and -2 <= now - live_minute["stamp"] <= MAX_GAP):
-        partial = {key: value for key, value in live_minute.items() if key != "stamp"}
+        partial = {key: value for key, value in live_minute.items() if key not in ("stamp", "_ticks")}
     else:
         partial = open_minute(ticks, now) if current_day else None
     if partial and partial["slot"] in bars:
@@ -114,14 +130,15 @@ def minute_layers(db, day, symbol, archived, now, live_minute=None):
     return points, live, partial, extremes
 
 
-def series(db, day, symbol, archived, index_archive=(), *, now=None, live_minute=None):
+def series(db, day, symbol, archived, index_archive=(), *, now=None, live_minute=None, pending_index=()):
     now = time.time() if now is None else now
     points, live, partial, extremes = minute_layers(db, day, symbol, archived, now, live_minute)
     dates = dates_before(db, day)[-20:]
     (median_amount, _), coverage = symbol_reference(db, symbol, dates)
     index_ticks = {}
     index_ref = None
-    for stamp, price, ref in db.execute("SELECT stamp,price,reference FROM sprite_index WHERE day=? ORDER BY stamp",(day,)):
+    index_rows = db.execute("SELECT stamp,source,price,reference FROM sprite_index WHERE day=? ORDER BY stamp,source",(day,))
+    for stamp, _, price, ref in with_pending(index_rows, pending_index, 1):
         index_ref = ref
         index_ticks[minute_slot(stamp)] = price
     index = {int(stamp[:2])*60+int(stamp[2:]):price for stamp,price,_,_ in index_archive}

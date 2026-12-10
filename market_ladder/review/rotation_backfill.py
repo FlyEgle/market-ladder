@@ -66,7 +66,7 @@ def backfill(db, provider, excluded=(), *, through=None, connect=bao_connection)
                 result["dates"] = sorted(set(result["dates"]) | set(recent_dates(db, day)) | {day})[-15:]
                 advance_matrix(db, result)
                 if result == json.loads(payload)["clusterRotation"]:
-                    count, = db.execute("SELECT COUNT(*) FROM rotation_day WHERE day=?", (day,)).fetchone()
+                    count, = db.execute("SELECT (SELECT COUNT(*) FROM rotation_day WHERE day=?1) + (SELECT COUNT(*) FROM curated_rotation_day WHERE day=?1)", (day,)).fetchone()
                     if count == len(result["clusters"]):
                         continue
             with db:

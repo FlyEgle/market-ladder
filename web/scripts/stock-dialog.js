@@ -66,13 +66,36 @@ function showStockFacts() {
     (label === '龙虎榜' && stock.lhb?.listed ? '<button type="button" class="seat-link" data-feed="lhb">'+esc(val)+'</button>' : esc(val)) +
     '</strong></div>').join('');
   $('detail-metrics').innerHTML = renderMetrics(metrics);
-  const amounts = (data.day || []).slice(-20).map(row => row[5]).filter(n => Number.isFinite(n) && n>0).sort((a,b) => a-b);
+  const closedDays = data.klineLive ? data.day.slice(0, -1) : data.day || [];
+  const amounts = closedDays.slice(-20).map(row => row[5]).filter(n => Number.isFinite(n) && n>0).sort((a,b) => a-b);
   const middle = Math.floor(amounts.length / 2);
   const medianAmount = amounts.length < 12 ? null : (amounts[middle] + amounts[Math.ceil(amounts.length / 2)-1]) / 2;
   const facts = stock.streak ? [['板位', rowLevel(stock)], ['收盘封单额', money(stock.sealAmount)], ['首封', stock.firstSeal || '待核验'],
     ['炸板', stock.openTimes ?? '待核验']] : [['板位', '未涨停'], ['20 日成交额中位数', money(stock.medianAmount20 ?? medianAmount)]];
   $('detail-data').innerHTML = facts.map(([label, val]) => '<span>' + esc(label) + '<b>' + esc(val) + '</b></span>').join('');
   $('detail-groups').textContent = concepts.length ? '相关概念 · ' + concepts.join('、') : '';
+}
+
+function mergeChartResponse(data, full = false) {
+  for (const period of ['day','week','year']) {
+    if (!Array.isArray(data[period])) continue;
+    const range = chartState.ranges[period];
+    const before = chartState.data[period]?.length || 0, after = data[period].length;
+    if (range && before !== after) {
+      if (!after) delete chartState.ranges[period];
+      else {
+        const count = Math.min(range.count, after);
+        const start = range.start + range.count >= before ? after - count : Math.min(range.start, after - count);
+        chartState.ranges[period] = {start, count};
+      }
+    }
+    delete chartState.averages[period];
+  }
+  if (full || data.klineLive || data.klineLiveSkipped) {
+    delete chartState.data.klineLive;
+    delete chartState.data.klineLiveSkipped;
+  }
+  Object.assign(chartState.data, data);
 }
 
 async function updateStockDetail(stock, day, attempt = 0) {
@@ -91,15 +114,12 @@ async function updateStockDetail(stock, day, attempt = 0) {
     if (version !== chartState.detailVersion || !stockDialog.open) return;
     if (chartState.detailLoading || Object.keys(data).some(key => JSON.stringify(data[key]) !== JSON.stringify(chartState.data[key]))) {
       chartState.detailLoading = false;
-      const changedKline = ['adjustment','movingAverages'].some(key=>key in data &&
-        JSON.stringify(chartState.data[key])!==JSON.stringify(data[key])) ||
-        ('day' in data && JSON.stringify(chartState.data.day?.at(-1)) !== JSON.stringify(data.day?.at(-1)));
       if (data.intradayLive && !data.intraday?.length && chartState.data.intradayDay === day && chartState.data.intraday?.length) {
         data.intraday = chartState.data.intraday;
         data.intradayUpper ??= chartState.data.intradayUpper;
         data.intradaySource = '上次成功读取的今日分时';
       }
-      chartState.data = {...chartState.data, ...data};
+      mergeChartResponse(data, true);
       if (data.stock) {
         const entry = {...stock};
         if (data.intradayLive && !['radar','sprite'].includes(chartState.detailContext))
@@ -114,7 +134,6 @@ async function updateStockDetail(stock, day, attempt = 0) {
       if (data.intradayLive && !data.intradayUpper && ['radar','sprite'].includes(chartState.detailContext))
         chartState.data.intradayUpper = stock.upper;
       if (data.stock || data.metrics) showStockFacts();
-      if (changedKline) chartState.averages = {};
       showMarketChart();
       showFeed();
     }
@@ -141,18 +160,25 @@ function scheduleMinuteRefresh(stock, day, version) {
     if (!document.hidden) {
       const note = $('detail-refresh-status');
       try {
-        const params = new URLSearchParams({symbol:stock.symbol, day, minutes:'1'});
+        const params = new URLSearchParams({symbol:stock.symbol, day, minutes:'1', klines:'1'});
         const response = await fetch('/stock-detail?' + params, {signal:AbortSignal.timeout(15000)});
         if (!current()) return;
         if (response.status === 400 || response.status === 404) chartState.data.intradayRefresh = false;
         if (!response.ok) throw Error();
         const result = await response.json();
         if (!current() || result.intradayDay !== day) return;
+        if (result.archiveReady) {
+          await updateStockDetail(stock, day);
+          return;
+        }
         chartState.data.intradayRefresh = result.intradayRefresh;
-        if (!result.intraday?.length) throw Error();
+        if (!result.intraday?.length) {
+          if (!result.klineLive && !result.klineLiveSkipped) throw Error();
+          delete result.intraday;
+        }
         if (result.intradayUpper == null) delete result.intradayUpper;
-        Object.assign(chartState.data,result);
-        if (chartState.period === 'intraday') showMarketChart();
+        mergeChartResponse(result);
+        if (chartState.period === 'intraday' || result.day) showMarketChart();
         if (note.textContent.startsWith('分时刷新失败')) note.textContent = '';
       } catch {
         if (current()) note.textContent = chartState.data.intraday?.length ?
@@ -209,7 +235,7 @@ function renderSeatDetails(entry) {
   const html = reports.map(report => {
     const totals = typeof report.net === 'number' || typeof report.buy === 'number' || typeof report.sell === 'number'
       ? '<p class="seat-totals">买入 '+esc(money(report.buy))+' · 卖出 '+esc(money(report.sell))+' · 净买 '+amountText(report.net)+'</p>' : '';
-    const seats = report.seats?.length ? '<div class="overflow"><table class="seat-detail-table" aria-label="龙虎榜席位">' +
+    const seats = report.seats?.length ? '<div class="overflow seat-detail-scroll" tabindex="0" role="region" aria-label="龙虎榜席位金额"><table class="seat-detail-table" aria-label="龙虎榜席位">' +
       '<thead><tr><th>席位</th><th>买入</th><th>卖出</th><th>净额</th></tr></thead><tbody>' +
       report.seats.map(seat=>'<tr><td>'+(seat.seatKey ? '<button class="seat-link" type="button" data-seat-key="'+
         esc(seat.seatKey)+'">'+esc(seat.name)+'</button><div class="seat-inline-tags">'+seatLabels(seat)+'</div>' : esc(seat.name))+

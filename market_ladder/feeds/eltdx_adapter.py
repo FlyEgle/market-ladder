@@ -11,7 +11,7 @@ from concurrent.futures import Future, wait
 from decimal import Decimal, DecimalException
 from itertools import islice
 from pathlib import Path
-from threading import Thread
+from threading import BoundedSemaphore, Thread
 
 from market_ladder.core.time_utils import SHANGHAI
 from market_ladder.feeds.market import market_board
@@ -58,30 +58,41 @@ def snapshot_row(symbol, row, day):
 
 
 class EltdxClient:
-    def __init__(self, native, node, *, stop=None):
+    def __init__(self, native, node, *, stop=None, pool_size=1):
         self.native = native
         self.stop = stop
         self.node = node
-        self.pending = None
+        self.pool_size = pool_size
+        self._slots = BoundedSemaphore(pool_size)
 
     def _pull(self, batch, deadline):
         # The SDK may split one missing-code request into many RPCs. Never enqueue
         # another pull behind a late one or deliver its response as a fresh poll.
-        if self.pending is not None and not self.pending.done():
-            raise TimeoutError("上一批 eltdx 快照仍在返回")
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise TimeoutError("eltdx 快照已超时")
-        future = self.pending = Future()
         api = self.native.quotes
+        # The Rust pool gives concurrent RPCs to independently owned socket actors.
+        # Keep a timed-out call's slot occupied until the native operation actually ends.
+        if not self._slots.acquire(blocking=False):
+            raise TimeoutError("上一批 eltdx 快照仍在返回")
+        future = Future()
 
         def pull():
             try:
-                future.set_result(api.get_snapshots(batch, on_missing="skip"))
-            except Exception as error:
+                rows = api.get_snapshots(batch, on_missing="skip")
+            except BaseException as error:
+                self._slots.release()
                 future.set_exception(error)
+            else:
+                self._slots.release()
+                future.set_result(rows)
 
-        Thread(target=pull, name="eltdx-snapshots", daemon=True).start()
+        try:
+            Thread(target=pull, name="eltdx-snapshots", daemon=True).start()
+        except BaseException:
+            self._slots.release()
+            raise
         return future.result(timeout=remaining)
 
     def snapshots(self, symbols, day, *, deadline=None):
@@ -254,7 +265,7 @@ def _validated(provider, preferred, check, *, stop=None, pool_size=1):
         try:
             native = Client.from_hosts([candidate.host], timeout=2.5, pool_size=pool_size,
                                        heartbeat_interval=15, probe_hosts=False)
-            adapter = EltdxClient(native, candidate.host, stop=stop)
+            adapter = EltdxClient(native, candidate.host, stop=stop, pool_size=pool_size)
             native.connect()
             result = check(adapter)
             if result is not None and result is not False:

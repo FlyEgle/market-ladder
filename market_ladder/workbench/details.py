@@ -7,6 +7,7 @@ import sys
 import time
 
 from market_ladder.core.retention import decode_archive
+from market_ladder.workbench.live_kline import live_klines
 from market_ladder.workbench.series import minute_layers
 from market_ladder.feeds.market import decimal, market_board
 from market_ladder.review.details import CHART_ADJUSTMENT, archived_detail, archived_quote
@@ -96,7 +97,7 @@ def minute_payload(db, symbol, day, now, *, realtime, remote, archive=(), partia
 
 
 def stock_detail_response(db, symbol, day, payload, snapshot, *, requested, now,
-                          partial=None, remote=None, live_upper=None, realtime=None):
+                          partial=None, remote=None, live_upper=None, live_quote=None, realtime=None):
     result = dict(payload)
     if result.get("adjustment") != CHART_ADJUSTMENT or not result.get("day"):
         result.update(earlier_detail(db, symbol, day))
@@ -110,6 +111,11 @@ def stock_detail_response(db, symbol, day, payload, snapshot, *, requested, now,
     result.update(minute_payload(db, symbol, minute_day, now, realtime=realtime, remote=remote,
                                  archive=archive, partial=partial, upper=upper))
     minutes = result["intraday"]
+    if realtime and requested == today:
+        same_day = live_quote or {}
+        if day == today or snapshot.get("snapshotDay") == today:
+            same_day = {**snapshot, **same_day}
+        result.update(live_klines(result, today, minutes, remote, same_day))
     if realtime:
         # Keep yesterday's fundamentals, but never relabel its quote as today's.
         snapshot = {k:v for k,v in snapshot.items() if k not in

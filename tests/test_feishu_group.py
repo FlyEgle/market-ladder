@@ -44,6 +44,16 @@ class GroupDeliveryTests(unittest.TestCase):
         self.assertEqual(self.db.execute("SELECT count(*) FROM group_receipts WHERE state='sent'").fetchone()[0], 3)
 
     @patch("market_ladder.sprite.group_delivery.AlertWorker.post", return_value=("sent", 0))
+    def test_pending_and_sending_do_not_wait_for_primary_and_receipts_survive_primary_transitions(self, post):
+        self.add("a", "短线精灵 · 点火", state="pending")
+        self.add("b", "短线精灵 · 回封", state="sending")
+        self.assertEqual(deliver_one(self.db, self.settings, None, self.now), 1.1)
+        self.assertEqual(deliver_one(self.db, self.settings, None, self.now+2), 1.1)
+        self.db.execute("UPDATE sprite_cards SET state='sent'")
+        self.assertIsNone(deliver_one(self.db, self.settings, None, self.now+4))
+        self.assertEqual(post.call_count, 2)
+
+    @patch("market_ladder.sprite.group_delivery.AlertWorker.post", return_value=("sent", 0))
     def test_delivery_after_cutoff_checks_original_radar_card_time(self, post):
         for h,m,s in ((11,29,58),(14,56,58),(14,57,5)):
             self.now = datetime(2026,12,7,h,m,s,tzinfo=SHANGHAI).timestamp()

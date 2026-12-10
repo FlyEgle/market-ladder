@@ -208,6 +208,17 @@ def run_command(args, excluded_codes):
                 LOG.warning("收盘归档已提交，飞书发送待处理：%s", error)
         if args.command != "details":
             render(db, args.output, excluded_codes)
+        if args.command in ("refresh", "backfill"):
+            from market_ladder.core.time_utils import SHANGHAI
+            from market_ladder.review.judgments import settle
+            try:
+                settle(db, dt.datetime.now(SHANGHAI))
+            except Exception as error:
+                # A private review must never prevent delivery of a public archive.
+                LOG.warning("私人判断结算暂缓，打开账本时将重试（%s）", type(error).__name__)
+        if args.command in ("refresh", "backfill"):
+            from market_ladder.workbench.qualification_jobs import after_archive
+            after_archive(args.db, session["date"])
         if args.command == "refresh" and not session.get("provisional"):
             from market_ladder.core.retention import schedule
             schedule(db, args.db, session["date"])

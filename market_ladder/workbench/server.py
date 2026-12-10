@@ -28,14 +28,17 @@ from market_ladder.workbench.ifind_session import IFindSession
 from market_ladder.core.settings import custom_clusters, excluded_stocks, read_excluded_codes, save_settings
 from market_ladder.core.locks import database_lock
 from market_ladder.core.retention import maintain
+from market_ladder.review import trade_outcomes, judgments
 from market_ladder.review.replay import strategy_replay
 from market_ladder.watch import holdings
 from market_ladder.workbench.operations import feishu_cards, file_sizes, system_health
 from market_ladder.paths import EXCLUDED_STOCKS, ROOT, WEB_DIR
 from market_ladder.workbench.details import (
-    completed_archive, merge_catalyst_detail, minute_payload, stock_detail_job, stock_detail_response, watch_stock_snapshot,
+    completed_archive, earlier_detail, merge_catalyst_detail, minute_payload, stock_detail_job, stock_detail_response, watch_stock_snapshot,
 )
+from market_ladder.workbench.live_kline import live_klines
 from market_ladder.workbench.events import Channel, LiveView, StopEvent
+from market_ladder.workbench import qualification_jobs
 from market_ladder.workbench.refresh import ArchiveRefresh
 from market_ladder.workbench.renderer import render_page, render_session
 from market_ladder.workbench.response_cache import (
@@ -52,6 +55,7 @@ from market_ladder.limit.store import report as radar_report
 from market_ladder.review.details import DETAIL_FEEDS, archived_detail, archived_quote, chart_missing
 
 LOG = logging.getLogger("workbench")
+PRIVATE_LEDGERS = {"/trade-outcomes": trade_outcomes, "/judgments": judgments}
 
 
 def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False):
@@ -217,12 +221,17 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         version = session_version(db, None, EXCLUDED_STOCKS, db_path.with_name("custom_clusters.local.json"), WEB_DIR)
                         return self.cached(("/", responses.epoch, version), lambda: render_page(
                             db, read_excluded_codes(EXCLUDED_STOCKS), service=True), db=db, compress=True)
-                if route.path in ("/assets/base.css", "/assets/panels.css", "/assets/extensions.js", "/assets/extensions.css", "/assets/holdings.js"):
+                if route.path in ("/assets/base.css", "/assets/panels.css", "/assets/extensions.js", "/assets/extensions.css", "/assets/holdings.js", "/assets/ledgers.js", "/assets/qualification.js"):
                     name = route.path.rsplit("/", 1)[1]
                     css = name.endswith(".css")
                     file = WEB_DIR / ("styles" if css else "scripts") / name
                     return self.cached((file, signature(file)), lambda: file.read_text(encoding="utf-8"),
                                        mime="text/css" if css else "text/javascript")
+                if route.path in PRIVATE_LEDGERS:
+                    if self.headers.get("Origin") not in (None, "http://" + self.headers.get("Host", "")):
+                        return self.out({"error": "仅可在本机工作台查阅"}, status=403)
+                    with closing(connect()) as db:
+                        return self.out(PRIVATE_LEDGERS[route.path].report(db, dt.datetime.now(SHANGHAI)))
                 if route.path == "/holdings":
                     with closing(connect()) as db:
                         return self.out({"stocks":holdings.rows(db,dt.datetime.now(SHANGHAI).date().isoformat()),
@@ -260,13 +269,29 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         if route.path == "/excluded-stocks":
                             return self.out(excluded_stocks(db, db_path, EXCLUDED_STOCKS))
                         return self.out(custom_clusters(db, db_path, read_excluded_codes(EXCLUDED_STOCKS)))
-                if route.path == "/session":
-                    days = parse_qs(route.query).get("day", [])
+                if route.path == "/qualification-collect":
+                    return self.out(qualification_jobs.status(db_path))
+                if route.path in ("/session", "/qualification"):
+                    days = parse_qs(route.query, keep_blank_values=True).get("day", [])
                     try:
                         if len(days) != 1 or dt.date.fromisoformat(days[0]).isoformat() != days[0]:
                             raise ValueError
                     except ValueError:
                         return self.out({"error": "请使用 YYYY-MM-DD 交易日"}, status=400)
+                    if route.path == "/qualification":
+                        from market_ladder.review.qualification import report as qualification_report
+                        with closing(connect()) as db:
+                            db.execute("PRAGMA query_only=ON")
+                            db.execute("BEGIN")
+                            if not db.execute("SELECT 1 FROM session WHERE day=?", (days[0],)).fetchone():
+                                return self.out({"error": "该交易日尚未归档"}, status=404)
+                            try:
+                                result = qualification_report(db, days[0])
+                                result["canCollect"] = qualification_jobs.can_collect(days[0])
+                            except (KeyError, TypeError, ValueError) as error:
+                                LOG.warning("资格卡规则或证据结构异常 (%s)", type(error).__name__)
+                                return self.out({"error": "资格卡规则或本地证据格式有误，请检查配置后重新核验"}, status=503)
+                        return self.out(result)
                     with closing(connect()) as db:
                         db.execute("BEGIN")
                         version = session_version(db, days[0], EXCLUDED_STOCKS, db_path.with_name("custom_clusters.local.json"), WEB_DIR)
@@ -327,7 +352,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                             if latest > result["day"] and (now.time() >= AFTER_CLOSE or
                                     catalyst_manual.trading_day(db, day.isoformat()) is False):
                                 preview = report(db, latest, excluded)
-                                if preview["draftReady"] or (preview.get("ifind") or {}).get("rows"):
+                                if preview["draftReady"] or (preview.get("ifind") or {}).get("rows") or preview["usLandscapeReady"]:
                                     result = preview
                             elif latest <= result["day"] and not auto_catalyst and not result["lock"] and not result["rows"]:
                                 result = report(db, latest, excluded)
@@ -369,10 +394,11 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                     futures = chart_requests(charts, chart_lock, client, (symbol, INDEX), day, now)
                     deadline = time.monotonic() + 2.5
                     stock, index = [chart_result(f, deadline) for f in futures]
-                    partial = frame.get("_liveMinutes", {}).get(symbol) if frame.get("day") == day else None
+                    live_minutes = frame.get("_liveMinutes", {}) if frame.get("day") == day else {}
+                    partial = live_minutes.get(symbol)
                     with closing(connect()) as db:
                         result = series(db, day, symbol, stock.get("minute", ()), index.get("minute", ()),
-                                        now=now.timestamp(), live_minute=partial)
+                                        now=now.timestamp(), live_minute=partial, pending_index=live_minutes.get(INDEX, ()))
                     result.update(reference=stock.get("reference"), upper=stock.get("upper"))
                     return self.out(result)
                 if route.path in ("/stock-detail", "/detail"):
@@ -391,7 +417,8 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                     frame = view[0] if view[0].get("day") == today else {}
                     partial = frame.get("_liveMinutes", {}).get(symbol)
                     live_row = next((r for r in frame.get("rows", ()) if r.get("symbol") == symbol), {})
-                    live_upper = (live_row.get("quote") or {}).get("upper")
+                    live_quote = live_row.get("quote") or {}
+                    live_upper = live_quote.get("upper")
                     if params.get("minutes") == ["1"]:
                         if requested != now.date() or now.time() < dt.time(9, 30):
                             return self.out({"error": "实时分时日期无效"}, status=400)
@@ -400,6 +427,17 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                         with closing(connect()) as db:
                             result = minute_payload(db, symbol, today, now, realtime=True, remote=remote,
                                                     partial=partial, upper=live_upper)
+                            if params.get("klines") == ["1"]:
+                                if now.time() >= dt.time(15) and db.execute(
+                                        "SELECT 1 FROM session WHERE day=?", (today,)).fetchone():
+                                    result["archiveReady"] = True
+                                else:
+                                    history = earlier_detail(db, symbol, today)
+                                    overlay = live_klines(history, today, result["intraday"], remote, live_quote)
+                                    if overlay.get("klineLiveSkipped"):
+                                        overlay = {**history, "chartDay": history["day"][-1][0],
+                                                   "klineLive": False, **overlay}
+                                    result.update(overlay)
                         return self.out(result)
                     with closing(connect()) as db:
                         day, session = completed_archive(db, requested, now)
@@ -441,7 +479,7 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                     with closing(connect()) as db:
                         result = stock_detail_response(db, symbol, day, merge_catalyst_detail(payload, {}, candidate),
                             snapshot, requested=requested.isoformat(), now=now, realtime=realtime, partial=partial if realtime else None,
-                            remote=remote, live_upper=live_upper)
+                            remote=remote, live_upper=live_upper, live_quote=live_quote)
                         result["chartPending"] = chart_pending
                         return self.out(result)
                 if route.path == "/seat":
@@ -453,6 +491,26 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
             except (OSError, sqlite3.Error, ValueError, TypeError):
                 self.out({"error": "本地数据暂不可用"}, status=503)
 
+        def do_DELETE(self):
+            route = urlsplit(self.path)
+            if not self.allowed() or self.headers.get("Origin") != "http://" + self.headers.get("Host", ""):
+                return self.out({"error": "只接受工作台内操作"}, status=403)
+            if route.path not in PRIVATE_LEDGERS:
+                return self.out({"error": "未知操作"}, status=404)
+            ids = parse_qs(route.query, keep_blank_values=True).get("id", [])
+            if len(ids) != 1 or not ids[0].isascii() or not ids[0].isdecimal() or len(ids[0]) > 19:
+                return self.out({"error": "请指定一个有效记录编号"}, status=400)
+            record_id = int(ids[0])
+            if not 0 < record_id <= 2**63-1:
+                return self.out({"error": "记录编号超出范围"}, status=400)
+            ledger = PRIVATE_LEDGERS[route.path]
+            try:
+                with closing(connect()) as db:
+                    ledger.remove(db, record_id)
+                    return self.out(ledger.report(db, dt.datetime.now(SHANGHAI)))
+            except sqlite3.Error:
+                return self.out({"error": "本地账本暂不可用"}, status=503)
+
         def do_POST(self):
             nonlocal last_test
             if (not self.allowed() or self.headers.get("Origin") != "http://" + self.headers.get("Host", "")
@@ -460,12 +518,46 @@ def make_server(port, view, db_path, *, auto_refresh=False, auto_catalyst=False)
                 return self.out({"error": "只接受工作台内操作"}, status=403)
             try:
                 length = int(self.headers.get("Content-Length", "0"))
-                maximum = 20_000 if self.path in ("/custom-clusters", "/catalyst-personal") else 4096
+                maximum = 20_000 if self.path in ("/custom-clusters", "/catalyst-personal", *PRIVATE_LEDGERS) else 4096
                 if not 0 < length <= maximum:
                     raise ValueError
                 body = json.loads(self.rfile.read(length))
                 if not isinstance(body, dict):
                     raise ValueError
+                if self.path in ("/qualification-collect", "/qualification-confirm"):
+                    day = body.get("day")
+                    try:
+                        if not isinstance(day, str) or dt.date.fromisoformat(day).isoformat() != day:
+                            raise ValueError
+                    except ValueError:
+                        return self.out({"error": "请使用 YYYY-MM-DD 交易日"}, status=400)
+                    if self.path == "/qualification-collect":
+                        try:
+                            job = qualification_jobs.start(db_path, day)
+                            return self.out(job, status=202)
+                        except ValueError as error:
+                            return self.out({"error": str(error)}, status=409)
+                    from market_ladder.feeds.qualification_obs import confirm_level
+                    from market_ladder.review.qualification import report as qualification_report
+                    with closing(connect()) as db:
+                        db.execute("PRAGMA query_only=ON")
+                        db.execute("BEGIN")
+                        try:
+                            confirm_level(db, day, body.get("key"), body.get("action"), body.get("level"))
+                        except ValueError as error:
+                            return self.out({"error": str(error)}, status=400)
+                        result = qualification_report(db, day)
+                    result["canCollect"] = qualification_jobs.can_collect(day)
+                    return self.out(result)
+                if self.path in PRIVATE_LEDGERS:
+                    now = dt.datetime.now(SHANGHAI)
+                    ledger = PRIVATE_LEDGERS[self.path]
+                    with closing(connect()) as db:
+                        try:
+                            ledger.save(db, body, now)
+                            return self.out(ledger.report(db, now))
+                        except ValueError as error:
+                            return self.out({"error": str(error)}, status=400)
                 if self.path == "/holdings":
                     with closing(connect()) as db:
                         try:

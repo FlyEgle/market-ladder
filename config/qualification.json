@@ -1,0 +1,400 @@
+{
+  "version": "91-research-v1.0",
+  "playbookVersion": "v1.5",
+  "ma": {
+    "fast": 5,
+    "slow": 20,
+    "slopeLookback": 5,
+    "holdDays": 2
+  },
+  "core": {
+    "min": 6,
+    "max": 10,
+    "minNodes": 2
+  },
+  "growthIndices": [
+    "sz399006",
+    "sh000688"
+  ],
+  "routes": {
+    "effectiveFrom": "2026-11-11",
+    "version": "2026-11-11-v2",
+    "byBasket": {
+      "memory_storage_chain": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "domestic_compute_chips": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "wafer_foundry": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "semiconductor_equipment": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "ai_pcb_electronics": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "mlcc_chain": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "ai_optical_communications": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "carrier_network_equipment": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "fiber_cable_infrastructure": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "high_speed_copper_interconnect": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "coal_chain": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:动力煤",
+          "raw:焦煤",
+          "raw:煤炭",
+          "raw:煤炭开采"
+        ]
+      },
+      "grid_equipment": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "precious_metals": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:白银",
+          "raw:贵金属",
+          "raw:黄金"
+        ]
+      },
+      "industrial_metals": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:工业金属",
+          "raw:有色金属",
+          "raw:铅锌",
+          "raw:铜",
+          "raw:铝"
+        ]
+      },
+      "photovoltaic_chain": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:光伏主材",
+          "raw:光伏加工设备",
+          "raw:光伏电池组件",
+          "raw:光伏设备",
+          "raw:光伏辅材"
+        ]
+      },
+      "wind_power_chain": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:风电整机",
+          "raw:风电设备",
+          "raw:风电零部件"
+        ]
+      },
+      "real_estate_chain": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:产业地产",
+          "raw:商业地产",
+          "raw:商业物业经营",
+          "raw:房产租赁经纪",
+          "raw:房地产",
+          "raw:房地产开发",
+          "raw:房地产服务",
+          "raw:房地产综合服务",
+          "raw:物业管理"
+        ]
+      },
+      "food_beverage": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:乳品",
+          "raw:休闲食品",
+          "raw:宠物食品",
+          "raw:烘焙食品",
+          "raw:软饮料",
+          "raw:非白酒",
+          "raw:预加工食品",
+          "raw:食品加工",
+          "raw:食品及饲料添加剂"
+        ]
+      },
+      "optics_display": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:光学元件",
+          "raw:面板"
+        ]
+      },
+      "commercial_aerospace": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "compute_infrastructure_hardware": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "software_ai_services": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "chemical_product_materials": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:煤化工",
+          "raw:聚氨酯",
+          "raw:钛白粉"
+        ]
+      },
+      "oil_gas_petrochemical_chain": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "oilfield_services",
+          "raw:涤纶",
+          "refining_trade"
+        ]
+      },
+      "power_generation_diversified": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:光伏发电",
+          "raw:核力发电",
+          "raw:水力发电",
+          "raw:火力发电",
+          "raw:风力发电"
+        ]
+      },
+      "strategic_resource_materials": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:稀土",
+          "raw:钨"
+        ]
+      },
+      "agriculture_production_chain": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:水产饲料",
+          "raw:生猪养殖",
+          "raw:畜禽饲料",
+          "raw:种子",
+          "raw:粮食种植"
+        ]
+      },
+      "media_content_platforms": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:大众出版",
+          "raw:广告媒体",
+          "raw:影视动漫制作",
+          "raw:教育出版",
+          "raw:视频媒体"
+        ]
+      },
+      "automotive_chain": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:底盘与发动机系统",
+          "raw:汽车电子电气系统",
+          "raw:电动乘用车",
+          "raw:综合乘用车"
+        ]
+      },
+      "financial_services": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "robotics_industrial_automation": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:工控设备",
+          "raw:机器人"
+        ]
+      },
+      "construction_machinery_chain": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "infrastructure_engineering": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:国际工程",
+          "raw:基建市政工程"
+        ]
+      },
+      "transport_asset_operators": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:机场",
+          "raw:铁路运输",
+          "raw:高速公路"
+        ]
+      },
+      "shipping_port_chain": {
+        "evidence_route": "SYNTHETIC_STOCK_CHAIN",
+        "required_families": []
+      },
+      "innovative_pharma_life_sciences": {
+        "evidence_route": "EASTMONEY_LEAF",
+        "required_families": [
+          "raw:医疗研发外包",
+          "raw:疫苗"
+        ]
+      }
+    },
+    "default": "SYNTHETIC_STOCK_CHAIN",
+    "familyLeaves": {
+      "oilfield_services": [
+        "raw:油田服务",
+        "raw:油气及炼化工程"
+      ],
+      "refining_trade": [
+        "raw:炼油化工",
+        "raw:其他石化",
+        "raw:油品石化贸易"
+      ]
+    }
+  },
+  "funding": {
+    "memberMajorityPct": 50,
+    "maxConcentrationPct": 50,
+    "minNodes": 2,
+    "calibrationDays": 60,
+    "strictWindow": 3,
+    "persistentDays": 2,
+    "leafRankMax": 50,
+    "positiveFloor": 0
+  },
+  "levels": [
+    {
+      "id": "watch",
+      "label": "WATCH",
+      "quantile": 0.8,
+      "leafMinNet": 300000000,
+      "positionPct": 0
+    },
+    {
+      "id": "strict",
+      "label": "64",
+      "quantile": 0.9,
+      "leafMinNet": 500000000,
+      "positionPct": 0
+    },
+    {
+      "id": "early",
+      "label": "73",
+      "minChecks": 3,
+      "minMembers": 2,
+      "flowWindow": 3,
+      "flowDays": 2,
+      "breadthPct": 40,
+      "minStrong": 2,
+      "minBiasPct": 0,
+      "maxBiasPct": 12,
+      "maxJumpPct": 9,
+      "positionPct": 10
+    },
+    {
+      "id": "trend",
+      "label": "82",
+      "minMembers": 3,
+      "flowWindow": 5,
+      "flowDays": 3,
+      "breadthPct": 60,
+      "minStrong": 2,
+      "minBiasPct": 0,
+      "maxBiasPct": 15,
+      "maxJumpPct": 9,
+      "positionPct": 25
+    },
+    {
+      "id": "technical",
+      "label": "91-技术卡",
+      "minMembers": 3,
+      "flowWindow": 5,
+      "flowDays": 3,
+      "breadthPct": 60,
+      "minStrong": 3,
+      "minStrongNodes": 3,
+      "trendPct": 60,
+      "rankMax": 20,
+      "minBiasPct": 0,
+      "maxBiasPct": 15,
+      "maxJumpPct": 9,
+      "positionPct": 50
+    }
+  ],
+  "exitHints": {
+    "corePct": 70,
+    "tradingPct": 30,
+    "coreRule": "产业逻辑失效或中期趋势确认破坏时复核核心仓。",
+    "tradingRule": "催化兑现、急涨过热或资金背离时复核交易仓。"
+  },
+  "sources": {
+    "timezone": "Asia/Shanghai",
+    "closeTime": "15:00:00",
+    "marketDownByCycle": {
+      "退潮防守": true,
+      "增量主升": false,
+      "存量抱团": false
+    },
+    "connectTimeoutSeconds": 3,
+    "readTimeoutSeconds": 5,
+    "deadlineSeconds": 75,
+    "attempts": 2,
+    "retrySeconds": 0.4,
+    "userAgent": "Mozilla/5.0",
+    "industry": {
+      "webUrl": "https://data.eastmoney.com/dataapi/bkzj/getbkzj",
+      "listUrls": [
+        "https://push2.eastmoney.com/api/qt/clist/get",
+        "https://push2delay.eastmoney.com/api/qt/clist/get"
+      ],
+      "referer": "https://data.eastmoney.com/bkzj/hy.html",
+      "filter": "m:90+t:2+f:!50",
+      "pageSize": 100,
+      "minimumRows": 50,
+      "webChangeDivisor": 100,
+      "fields": "f12,f14,f124,f62,f2,f3,f152"
+    },
+    "members": {
+      "eastmoneyUrl": "https://push2.eastmoney.com/api/qt/ulist.np/get",
+      "eastmoneyReferer": "https://data.eastmoney.com/zjlx/detail.html",
+      "fields": "f12,f13,f124,f62,f6",
+      "batchSize": 60,
+      "sinaUrl": "https://vip.stock.finance.sina.com.cn/quotes_service/api/json_v2.php/MoneyFlow.ssl_qsfx_zjlrqs",
+      "sinaReferer": "https://finance.sina.com.cn/",
+      "sinaWorkers": 3,
+      "preferredSources": [
+        "EASTMONEY",
+        "SINA"
+      ],
+      "sinaReadBytes": 2048,
+      "sinaMaxBytes": 16384,
+      "minimumCoverageBeforeFallback": 0.8
+    },
+    "indices": {
+      "url": "https://qt.gtimg.cn/q={symbols}",
+      "referer": "https://gu.qq.com",
+      "batchSize": 60
+    }
+  }
+}

@@ -23,6 +23,8 @@ _SCHEMA = CARD_ATTEMPT_SCHEMA + ";\n" + """
         CREATE INDEX IF NOT EXISTS market_daily_quotes_symbol_day ON market_daily_quotes(symbol,day);
         CREATE TABLE IF NOT EXISTS rotation_day(
             day TEXT NOT NULL, group_key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(day,group_key));
+        CREATE TABLE IF NOT EXISTS curated_rotation_day(
+            day TEXT NOT NULL, group_key TEXT NOT NULL, payload TEXT NOT NULL, PRIMARY KEY(day,group_key));
         CREATE TABLE IF NOT EXISTS market_attention(
             day TEXT PRIMARY KEY, market_amount REAL, median_turnover REAL, amount_pct60 REAL, amount_pct250 REAL,
             amount_peak_ratio REAL, hot_top20_sum REAL, hot_top20_median REAL, hot_source TEXT, hot_captured_at TEXT,
@@ -34,6 +36,14 @@ _SCHEMA = CARD_ATTEMPT_SCHEMA + ";\n" + """
         CREATE TABLE IF NOT EXISTS holdings(
             symbol TEXT PRIMARY KEY, code TEXT NOT NULL, name TEXT NOT NULL, cost REAL, stop_loss REAL,
             note TEXT, created_at TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS trade_outcomes(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, day TEXT NOT NULL, symbol TEXT NOT NULL, name TEXT NOT NULL,
+            exit_price REAL, exit_reason TEXT NOT NULL, created_at TEXT NOT NULL, request_id TEXT UNIQUE);
+        CREATE TABLE IF NOT EXISTS judgments(
+            id INTEGER PRIMARY KEY AUTOINCREMENT, fingerprint TEXT NOT NULL UNIQUE, day TEXT NOT NULL,
+            author TEXT NOT NULL, scope TEXT NOT NULL, target TEXT NOT NULL, direction TEXT NOT NULL,
+            confidence TEXT NOT NULL, timeframe_days TEXT NOT NULL, band_pct REAL NOT NULL, criteria TEXT NOT NULL,
+            reasoning TEXT NOT NULL, created_at TEXT NOT NULL, result TEXT NOT NULL DEFAULT '{}');
         CREATE TABLE IF NOT EXISTS observation_pool
             (source_day TEXT PRIMARY KEY, target_day TEXT NOT NULL UNIQUE, payload TEXT NOT NULL);
         CREATE TABLE IF NOT EXISTS watch_adjustment (

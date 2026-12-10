@@ -76,8 +76,8 @@ def deliver_one(db, settings, http, now):
                 return send_card(db, settings, http, now, auction_key, row[1], auction_card(auction))
     rows = db.execute("""SELECT c.id,c.payload,COALESCE(r.attempts,0),c.stamp FROM sprite_cards c
         LEFT JOIN group_receipts r ON r.day=c.day AND r.id=c.id AND r.recipient=?
-        WHERE c.day=? AND (c.state='sent' OR (c.id LIKE 'holding:%' AND c.state IN
-          ('pending','sending','unconfirmed','rejected','preview','retry_exhausted'))) AND c.stamp>=? AND c.stamp<=?
+        WHERE c.day=? AND (c.state IN ('pending','sending','sent') OR (c.id LIKE 'holding:%' AND c.state IN
+          ('unconfirmed','rejected','preview','retry_exhausted'))) AND c.stamp>=? AND c.stamp<=?
         AND (r.state IS NULL OR (r.state='retry' AND r.due<=?)) ORDER BY (c.id LIKE 'holding:%') DESC,c.stamp,c.id""",
                       (recipient, day, start, now, now)).fetchall()
     for card_id, raw, attempts, stamp in rows:
@@ -114,7 +114,7 @@ def listen(path, stop):
                         recipient = hashlib.sha256(settings["webhook"].encode()).hexdigest()
                         wait = deliver_change(db, recipient, settings, http, now, read_excluded_codes(EXCLUDED_STOCKS))
                         next_check = now + 15
-                    stop.wait(wait or 2)
+                    stop.wait(wait or .3)
         except (FileNotFoundError, BlockingIOError):
             stop.wait(5)
         except (OSError, sqlite3.Error, ValueError, KeyError, TypeError) as error:

@@ -14,7 +14,17 @@
     <button class="reset action-primary">加入持仓监控</button><span id="holding-status" role="status"></span>
   </form>
   <div class="holding-table"><table><thead><tr><th>股票</th><th>最新价</th><th>持仓盈亏</th><th>距止损</th><th>VWAP</th><th>操作</th></tr></thead><tbody id="holding-list"></tbody></table></div>
+  <form id="holding-exit-form" class="ledger-form" hidden>
+    <strong id="holding-exit-name"></strong>
+    <label>卖出日<input id="holding-exit-day" type="date" required></label>
+    <label>实际卖出价<input id="holding-exit-price" type="number" step="any" min="0" placeholder="选填"></label>
+    <label>卖出理由<input id="holding-exit-reason" placeholder="选填"></label>
+    <button class="reset action-primary">记录卖出并移除</button>
+    <button class="reset" id="holding-exit-cancel" type="button">取消</button>
+    <small class="panel-note">价格和理由至少填一项。仅填理由时，以卖出日收盘价复盘。</small>
+  </form>
 </section>
+<details class="rotation-panel review-ledger" id="trade-outcomes-ledger"><summary>卖出择时复盘账本</summary><div id="trade-outcomes-content"></div></details>
 <div class="sprite-layout">
   <section class="panel sprite-pool" aria-labelledby="sprite-pool-title">
     <div class="panel-head sprite-pool-head"><h2 id="sprite-pool-title">观察池</h2><span id="sprite-pool-count" class="panel-note"></span>

@@ -8,7 +8,7 @@ from market_ladder.core.models import Bar
 from market_ladder.core.time_utils import bar_segment, minute_end
 from market_ladder.sprite.engine import MIN_SAMPLES, amount_baseline
 from market_ladder.core.db import open_database as open_store
-from market_ladder.sprite.resonance import RESEAL, SWEEP
+from market_ladder.sprite.resonance import IGNITION, RESEAL, SWEEP
 
 LIVE_SLOTS = {slot for slot in range(571, 896) if bar_segment(slot)}
 
@@ -78,22 +78,38 @@ def references(db, symbols, day):
     return ref, coverage
 
 
-def write_tick(db, day, quote, *, previous=None):
+TICK_INSERT = """INSERT OR IGNORE INTO sprite_ticks
+    (day,symbol,stamp,source,price,amount,shares,upper,market_stamp,received_at)
+    VALUES(?,?,?,?,?,?,?,?,?,?)"""
+INDEX_INSERT = "INSERT OR IGNORE INTO sprite_index VALUES(?,?,?,?,?,?)"
+
+
+def tick_record(day, quote, *, previous=None):
     if (previous is not None and minute_end(previous.sample_time) == minute_end(quote.sample_time)
             and (previous.price, previous.amount, previous.shares, previous.source)
             == (quote.price, quote.amount, quote.shares, quote.source)):
-        return False
-    cursor = db.execute("""INSERT OR IGNORE INTO sprite_ticks
-               (day,symbol,stamp,source,price,amount,shares,upper,market_stamp,received_at)
-               VALUES(?,?,?,?,?,?,?,?,?,?)""",
-               (day, quote.symbol, quote.sample_time, quote.source, quote.price, quote.amount, quote.shares,
-                quote.upper, quote.timestamp, quote.observed_at))
-    return bool(cursor.rowcount)
+        return None
+    return (day, quote.symbol, quote.sample_time, quote.source, quote.price, quote.amount, quote.shares,
+            quote.upper, quote.timestamp, quote.observed_at)
+
+
+def index_record(day, point):
+    return day, point.sample_time, point.source, point.price, point.amount, point.reference
+
+
+def write_tick(db, day, quote, *, previous=None):
+    row = tick_record(day, quote, previous=previous)
+    return bool(row and db.execute(TICK_INSERT, row).rowcount)
 
 
 def write_index(db, day, point):
-    db.execute("INSERT OR IGNORE INTO sprite_index VALUES(?,?,?,?,?,?)",
-               (day,point.sample_time,point.source,point.price,point.amount,point.reference))
+    db.execute(INDEX_INSERT, index_record(day, point))
+
+
+def write_frames(db, frames):
+    """The caller owns the transaction (including any synchronous signals and bars)."""
+    db.executemany(TICK_INSERT, (row for ticks, _ in frames for row in ticks))
+    db.executemany(INDEX_INSERT, (index for _, index in frames if index is not None))
 
 
 def read_auction(db, day):
@@ -111,7 +127,7 @@ def write_event(db, day, event):
 def queue_alerts(db, day, items, *, stamp=None):
     lanes = defaultdict(list)
     for item in items:
-        lanes[int(bool(item.get("holdingRisk")) or item.get("kind") in (RESEAL, SWEEP))].append(item)
+        lanes[int(bool(item.get("holdingRisk")) or item.get("kind") in (IGNITION, RESEAL, SWEEP))].append(item)
     if stamp is None:
         stamp = time.time()
     db.executemany("INSERT INTO sprite_alert_jobs(day,stamp,payload,priority) VALUES(?,?,?,?)",

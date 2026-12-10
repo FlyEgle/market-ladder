@@ -3,6 +3,7 @@ import datetime as dt
 import logging
 import time
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import suppress
 from threading import Event
 
@@ -127,6 +128,19 @@ class MarketBooks:
         self.eligible = set()
         self.tencent_next = {}
         self.tencent_request = 0
+        # Only raw primary requests run here. Rate limits, eligibility and retries
+        # belong to the calling radar thread, including on the partial-failure path.
+        self._second = ThreadPoolExecutor(1, thread_name_prefix="radar-books")
+
+    @property
+    def parallel(self):
+        client = self.feed.tdx
+        return self.feed.engine == "eltdx" and isinstance(client, eltdx_adapter.EltdxClient) and client.pool_size == 2
+
+    def close(self):
+        self.stop.set()
+        self._second.shutdown(wait=True, cancel_futures=True)
+        self.feed.close()
 
     def connect(self):
         if self.feed.engine == "off" or self.feed.tdx is not None or self.stop.is_set() or time.monotonic() < self.reconnect:
@@ -211,36 +225,53 @@ class MarketBooks:
                 rows[symbol] = q
         return rows
 
+    def _primary(self, client, symbols, day):
+        try:
+            return self.primary_books(client, symbols, day)
+        except Exception as error:
+            LOG.debug("雷达主源取数失败：%s", type(error).__name__)
+            return {}
+
     def batch(self, symbols, day):
         ordered = list(dict.fromkeys(s for s in symbols if s not in self.feed.discarded))
         books = []
-        for start in range(0, len(ordered), BATCH):
-            batch = ordered[start:start + BATCH]
+        step = 2 * BATCH if self.parallel else BATCH
+        for start in range(0, len(ordered), step):
             client = self.feed.tdx
+            batches = [ordered[pos:pos+BATCH] for pos in range(start, min(start+step, len(ordered)), BATCH)]
             if client is None:
-                books.extend(self.tencent_books(batch, day))
+                for batch in batches:
+                    books.extend(self.tencent_books(batch, day))
                 continue
-            primary = [s for s in batch if s in self.eligible] if self.verify_names else batch
-            backup = [s for s in batch if s not in self.checked] if self.verify_names else []
-            if primary:
-                try:
-                    rows = self.primary_books(client, primary, day)
-                except Exception as error:
-                    LOG.debug("雷达主源取数失败：%s", type(error).__name__)
-                    rows = {}
+            primary = [[s for s in batch if not self.verify_names or s in self.eligible] for batch in batches]
+            second = (self._second.submit(self._primary, client, primary[1], day)
+                      if len(primary) == 2 and primary[1] else None)
+            results = [self._primary(client, primary[0], day) if primary[0] else {}]
+            if len(primary) == 2:
+                results.append(second.result() if second else {})
+            healthy = misses = 0
+            for batch, wanted, rows in zip(batches, primary, results):
+                backup = [s for s in batch if s not in self.checked] if self.verify_names else []
                 books.extend(rows.values())
-                if len(rows) * 2 >= len(primary):
-                    self.errors = 0
-                    self.retry_delay = 120
-                else:
-                    backup.extend(s for s in primary if s not in rows)
-                    self.errors += 1
-                    if self.errors >= 2:
-                        self.feed.tdx = None
-                        self.defer_reconnect()
-                        with suppress(Exception):
-                            client.close()
-            books.extend(self.tencent_books(backup, day))
+                if wanted:
+                    if len(rows) * 2 >= len(wanted):
+                        healthy += 1
+                    else:
+                        misses += 1
+                        backup.extend(s for s in wanted if s not in rows)
+                books.extend(self.tencent_books(backup, day))
+            # A healthy sibling keeps its primary connection. Only degraded chunks
+            # borrow Tencent; two failed batches without a healthy reply trip the fuse.
+            if healthy:
+                self.errors = 0
+                self.retry_delay = 120
+            elif misses:
+                self.errors += misses
+                if self.errors >= 2:
+                    self.feed.tdx = None
+                    self.defer_reconnect()
+                    with suppress(Exception):
+                        client.close()
         return books
 
 

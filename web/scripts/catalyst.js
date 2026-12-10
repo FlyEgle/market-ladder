@@ -1,12 +1,12 @@
 const catalystView = {day:'', timer:null, sequence:0, report:null, adding:new Set(), submitting:false};
 const catalystClock = new Intl.DateTimeFormat('zh-CN', {timeZone:'Asia/Shanghai',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit',hourCycle:'h23'});
-const catalystSources = {cninfo:'巨潮资讯',cls:'财联社',overseas:'腾讯外盘',system:'采集任务',auction:'腾讯竞价',hot:'adata · 同花顺热股榜',ifind:'同花顺 iFinD',sasac:'国务院国资委','research-notices':'巨潮原文补核','us-sectors':'美股板块','us-ir':'英伟达投资者关系','personal-deepseek':'手动消息 · DeepSeek'};
+const catalystSources = {cninfo:'巨潮资讯',cls:'财联社',overseas:'腾讯外盘',system:'采集任务',auction:'腾讯竞价',hot:'adata · 同花顺热股榜',ifind:'同花顺 iFinD',sasac:'国务院国资委','research-notices':'巨潮原文补核','us-sectors':'美股板块','us-landscape':'美股产业链与宏观','us-ir':'英伟达投资者关系','personal-deepseek':'手动消息 · DeepSeek'};
 const catalystPhases = {evening:'21:30 预扫','0850':'08:50 补扫','0905':'09:05 补扫','0915':'09:15 补扫',manual:'手动预扫'};
 const catalystStatuses = {ok:'已采集',partial:'部分缺档',error:'暂不可用'};
 const rateText = val => Number.isFinite(val) ? (val*100).toFixed(1)+'%' : '—';
 const catalystDateTime = stamp => stamp && Number.isFinite(Date.parse(stamp)) ? catalystClock.format(new Date(stamp)) : '—';
 
-function catalystEmpty({lock,collection,scans=[],hidden,autoScan}) {
+function catalystEmpty({lock,collection,scans=[],hidden,autoScan,draftReady,usLandscapeReady}) {
   if (hidden) return '归档候选均已按排除名单隐藏。';
   if (collection?.state === 'closed' || lock?.state === 'closed') return '该日为非交易日。';
   if (lock?.state === 'missed' || lock?.state === 'missing') return '该交易日 09:20 前无有效采集记录，未形成盘前候选。';
@@ -14,6 +14,7 @@ function catalystEmpty({lock,collection,scans=[],hidden,autoScan}) {
   if (collection?.state === 'error') return '本轮采集未完成，详情见下方抓取记录。';
   if (collection?.state === 'partial') return '本轮采集有缺口，已核验消息中暂无符合条件的候选。';
   if (lock?.state === 'locked' || collection?.state === 'ok') return '采集已完成，暂无符合条件的催化标的。';
+  if (usLandscapeReady && !draftReady) return '隔夜行情已采集，国内催化候选仍待预扫。';
   if (scans.length) return '已有消息采集记录，候选尚未完成核验。';
   return autoScan ? '该交易日尚未采集，自动采集时间见上方。' : '该交易日暂无采集记录，当前服务未启用自动采集。';
 }
@@ -100,6 +101,36 @@ function researchCard(card) {
     ' 条</summary><ul>'+sources+'</ul></details></article>';
 }
 
+function landscapeStats(group) {
+  return group.status === 'OK' ? pct(group.change) : '数据不足';
+}
+
+function landscapeChains(context) {
+  if (!context?.groups?.length) return '';
+  const rows=context.groups.map(group=>'<article><header><b>'+esc(group.name)+'</b><strong class="'+
+    (group.change>0?'pos':group.change<0?'neg':'')+'">'+landscapeStats(group)+'</strong></header>'+
+    '<small>等权涨跌 · '+esc(group.available)+' / '+esc(group.total)+' 只有收盘价</small>'+
+    (group.aShareTopics?.length?'<small>A 股映射 · '+group.aShareTopics.map(esc).join('、')+'</small>':'')+'</article>').join('');
+  return '<details class="us-landscape"><summary>美股细分产业链 · '+esc(context.groups.length)+' 组 · '+
+    esc(context.session)+' 收盘</summary><div class="us-landscape-grid">'+rows+'</div></details>';
+}
+
+function landscapeMacro(context) {
+  if (!context) return '';
+  const lines=Object.values(context.rotation || {}).map(group=>esc(group.name)+' '+landscapeStats(group)+
+    '（'+esc(group.available)+'/'+esc(group.total)+'）');
+  const macro=(context.macro || []).map(row=>{
+    const value=row.status==='OK' ? Number(row.level).toLocaleString('zh-CN',{maximumFractionDigits:2})+esc(row.unit) : '缺数据';
+    const change=row.status!=='OK'?'本期暂无同日可比值':row.changeUnit==='bp'
+      ? (row.change>0?'+':'')+Number(row.change).toFixed(1)+' bp':pct(row.change);
+    return '<article><b>'+esc(row.name)+'</b> '+value+'<small>'+change+
+      (row.provider?' · '+esc(row.provider):'')+'</small></article>';
+  }).join('');
+  const style=context.style==='UNKNOWN'?'待确认（有效 ETF 不足）':esc(context.style);
+  return '<div class="us-landscape"><b>隔夜风格 · '+style+'</b><small>'+esc(context.session)+' 美股收盘 · '+
+    lines.join(' · ')+'</small><div class="us-landscape-grid">'+macro+'</div></div>';
+}
+
 function paintResearch(report) {
   const rejected=new Set((report.rejections || []).filter(row=>row.event.source==='cninfo')
     .map(row=>JSON.stringify([row.symbol,row.event.title])));
@@ -132,11 +163,18 @@ function paintResearch(report) {
     }
   }
   const overseas=$('catalyst-us-sectors');
-  overseas.hidden=!sectors.some(row=>!row.stale);
-  overseas.innerHTML=sectors.map(row=>'<span><b>'+esc(row.title)+'</b> '+pct(row.change)+
+  const freshSectors=sectors.some(row=>!row.stale), chains=landscapeChains(report.usLandscape);
+  overseas.hidden=!freshSectors && !chains;
+  const markup=(freshSectors?sectors:[]).map(row=>'<span><b>'+esc(row.title)+'</b> '+pct(row.change)+
     '<small>'+esc(row.session+' 美股收盘 · 较 SPY '+Number(row.relative).toFixed(2)+' 个百分点'+
       (row.provider?' · '+row.provider+(row.benchmarkProvider!==row.provider?'/'+row.benchmarkProvider:''):'')+
-      (row.stale?' · 旧行情':'')+(row.verified?' · 公司事件已核验':''))+'</small></span>').join('');
+      (row.stale?' · 旧行情':'')+(row.verified?' · 公司事件已核验':''))+'</small></span>').join('')+chains;
+  if (overseas.dataset.markup!==markup) {
+    const expanded=overseas.querySelector?.('details')?.open;
+    overseas.innerHTML=markup;
+    if (expanded && overseas.querySelector('details')) overseas.querySelector('details').open=true;
+    overseas.dataset.markup=markup;
+  }
 }
 
 function paintIfind(report) {
@@ -235,6 +273,7 @@ function paintCatalyst(report) {
     missing:'09:20 前没有完成候选采集',missed:'错过当日锁池窗口'};
   const missedAuction = report.auctionState==='missed';
   const notes = [day, lock ? statuses[lock.state] : '预扫 · 09:20 锁池', '影子验证'];
+  if (report.usLandscapeReady && !report.draftReady && !lock) notes.push('国内催化候选仍待预扫');
   if (missedAuction) notes.push('竞价未实时采样');
   if (lock?.draftState === 'partial') notes.push('采集有缺档');
   if (report.hidden) notes.push(report.hidden+' 只归档标的因当前排除名单隐藏');
@@ -279,6 +318,7 @@ function paintCatalyst(report) {
   const macro = $('catalyst-overseas');
   macro.innerHTML = overseas.map(item=>'<span><b>'+esc(item.name)+'</b> '+pct(item.change)+
     '<small>'+esc([catalystDateTime(item.stamp),item.mode || (item.delayed?'延时快照':''),item.stale?'旧行情':''].filter(Boolean).join(' · '))+'</small></span>').join('') || (report.usSectors?.some(row=>!row.stale)?'':'<p class="panel-note">暂无可用外盘快照。</p>');
+  macro.innerHTML += landscapeMacro(report.usLandscape);
   const tableRows = rows.map(row=>catalystRow(row,report.watchEnabled,missedAuction)).join('') ||
     '<tr><td class="empty" colspan="6">'+catalystEmpty(report)+'</td></tr>';
   const table = $('catalyst-rows');
